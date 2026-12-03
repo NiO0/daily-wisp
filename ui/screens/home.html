@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Home variants</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* Home layout system: left column holds the tasks card + a widget row; right column holds calendar + companion slot. */
+  .home { flex: 1; display: grid; grid-template-columns: 805px 313px; justify-content: space-between; padding-top: 23px; padding-bottom: 24px; min-height: 0; }
+  .home .left { display: flex; flex-direction: column; gap: var(--space-widgetGap); min-width: 0; }
+  .home .right { display: flex; flex-direction: column; padding-top: 23px; }
+  .tasks-card { height: 399px; padding: 22px 19px 21px 19px; }
+  .tasks-card .card-head { margin-bottom: 20px; }
+  .see-all { font-size: var(--font-body-size); color: var(--text-secondary); padding: 3px 8px; border-radius: var(--radius-pill); }
+  .see-all:hover { background: var(--bg-hover); }
+
+  /* Widget row: 1 -> full width, 2 -> halves, 3 -> thirds (Figma: 254 / 254 / 233), 4+ wraps */
+  .widgets { display: grid; gap: var(--space-widgetGap); grid-template-columns: repeat(var(--cols, 3), minmax(0, 1fr)); }
+  .widgets.n1 { --cols: 1; } .widgets.n2 { --cols: 2; }
+  .widgets .card { height: 363px; }
+  .widgets.n1 .card { height: 380px; }
+  .widgets .card-head { margin-bottom: 22px; }
+
+  .wo-item { background: var(--bg-inset); border-radius: var(--radius-inset); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; min-height: 81px; }
+  .wo-item .top { display: flex; align-items: baseline; gap: 6px; }
+  .wo-item .name { font-weight: 600; color: var(--text-section); }
+  .wo-item .lvl { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .wo-item .tgt { margin-left: auto; color: var(--text-tertiary); font-size: var(--font-small-size); white-space: nowrap; }
+  .sets { display: flex; gap: 6px; }
+  .set { height: 26px; min-width: 38px; padding: 0 8px; border-radius: var(--radius-pill); display: grid; place-items: center; font-size: var(--font-body-size);
+    font-variant-numeric: tabular-nums; background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border-card); color: var(--text-secondary); }
+  .set.done { background: var(--accent-workouts); color: var(--text-onAccent); box-shadow: none; font-weight: 600; }
+  .set.next { box-shadow: inset 0 0 0 1.5px var(--accent-workouts); color: var(--accent-workouts); font-weight: 600; }
+  .wo-item.complete .name::after { content: " ✓"; color: var(--accent-workouts); }
+
+  /* Focus timer (Figma 55:2045) */
+  .timer-card { align-items: center; padding: 24px 18px; gap: 18px; }
+  .dial { width: 184px; height: 184px; border-radius: var(--radius-pill); background: var(--bg-card); box-shadow: inset 0 5px 19px rgba(0,0,0,.25);
+    display: grid; place-items: center; position: relative; flex: none; }
+  .dial svg { position: absolute; inset: 13.5px; width: 157px; height: 157px; transform: rotate(-90deg); }
+  .dial circle { fill: none; stroke-width: 7.4; stroke-linecap: round; }
+  .dial .face { position: relative; text-align: center; line-height: 1.15; }
+  .dial .mode { color: var(--accent-homeText); font-size: 19.76px; }
+  .dial .t { font-size: var(--font-timer-size); font-weight: var(--font-timer-weight); color: var(--text-section); font-variant-numeric: tabular-nums; }
+  .split { display: flex; gap: 10px; font-size: 20px; color: var(--text-secondary); }
+  .split b { color: var(--text-primary); font-weight: 600; }
+  .streak { font-size: 20px; color: var(--text-primary); margin-top: -6px; }
+  .timer-ctrl { display: flex; gap: 12px; align-items: center; }
+  .timer-ctrl .btn { width: 99px; }
+
+  .name-list { display: flex; flex-direction: column; }
+  .name-list .name-row .grow { font-size: var(--font-body-size); }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Home: layout variants</h1>
+<p class="sheet-note">The home page is generated from the modules that are enabled and scheduled for today. The left column always starts with the tasks card. Widgets fill the row under it (1 = full width, 2 = halves, 3 = thirds, 4+ = wraps to a second row and the page scrolls). The calendar and the companion slot sit in the right column. Today is Saturday 14 Nov 2026.</p>
+<p class="sheet-note">Tasks are sorted work first, then lifestyle, then fun; the priority bars (bottom right) order tasks within each category. What does not fit stacks at the end, each card smaller, so every due task stays visible. The dashed card at the end (or the + in the header) opens a new task in place: Done or Enter adds it, Esc discards it. Tick a task to complete it.</p>
+
+<div class="state-label">A · Busy day: workout day + grocery day + focus timer (matches Figma "Daily Feed / Dashboard")</div>
+<div class="frame" data-page="home" data-title="Daily Feed">
+  <div class="main">
+    <div class="home">
+      <div class="left">
+        <section class="card tasks-card">
+          <div class="card-head"><h2 class="card-title">Today’s Tasks</h2><span class="count" title="Tasks due today">5</span>
+            <button class="see-all" style="margin-left:auto">See all</button>
+            <button class="card-action" style="margin-left:0" aria-label="Add task"><i data-icon="plus"></i></button></div>
+          <div class="task-deck"></div>
+        </section>
+        <div class="widgets">
+          <section class="card">
+            <div class="card-head"><h2 class="card-title">Today’s Workouts</h2></div>
+            <div class="list" id="woA"></div>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2 class="card-title">To Buy List</h2><button class="card-action" aria-label="Add item"><i data-icon="plus"></i></button></div>
+            <div class="list" id="grA" style="gap:11px"></div>
+          </section>
+          <section class="card timer-card">
+            <div class="dial"><svg viewBox="0 0 157 157"><circle cx="78.5" cy="78.5" r="74.8" style="stroke:var(--accent-homeSoft)" stroke-dasharray="352 470"/></svg>
+              <div class="face"><div class="mode">Work</div><div class="t">25:00</div></div></div>
+            <div class="split"><b>Split</b><span>30 min</span><span>5 min</span></div>
+            <div class="streak">Streak : 3</div>
+            <div class="timer-ctrl"><button class="icon-btn" aria-label="Reset"><i data-icon="restart"></i></button>
+              <button class="btn">Start</button><button class="icon-btn" aria-label="Skip"><i data-icon="skip"></i></button></div>
+          </section>
+        </div>
+      </div>
+      <div class="right"><div data-mk="calendar"></div></div>
+    </div>
+    <div data-mk="companion"></div>
+  </div>
+</div>
+
+<div class="state-label">B · Workout day only (1 widget → full width; companion bubble explains its mood)</div>
+<div class="frame" data-page="home" data-title="Daily Feed">
+  <div class="main">
+    <div class="home">
+      <div class="left">
+        <section class="card tasks-card">
+          <div class="card-head"><h2 class="card-title">Today’s Tasks</h2><span class="count">5</span>
+            <button class="see-all" style="margin-left:auto">See all</button><button class="card-action" style="margin-left:0" aria-label="Add task"><i data-icon="plus"></i></button></div>
+          <div class="task-deck"></div>
+        </section>
+        <div class="widgets n1">
+          <section class="card">
+            <div class="card-head"><h2 class="card-title">Today’s Workout</h2><span class="card-sub">Upper body · 2 of 3 done</span>
+              <button class="see-all" style="margin-left:auto">Open Workouts</button></div>
+            <div class="wo-wide" style="display:grid;grid-template-columns:repeat(3,1fr);gap:var(--space-listGap)"></div>
+            <div class="card-foot">Tap a set to log it at the target reps. Long-press to change.</div>
+          </section>
+        </div>
+      </div>
+      <div class="right"><div data-mk="calendar"></div></div>
+    </div>
+    <div data-mk="companion" data-bubble="5 tasks today!"></div>
+  </div>
+</div>
+
+<div class="state-label">C · Grocery day + focus timer (2 widgets → halves)</div>
+<div class="frame" data-page="home" data-title="Daily Feed">
+  <div class="main">
+    <div class="home">
+      <div class="left">
+        <section class="card tasks-card">
+          <div class="card-head"><h2 class="card-title">Today’s Tasks</h2><span class="count">5</span>
+            <button class="see-all" style="margin-left:auto">See all</button><button class="card-action" style="margin-left:0" aria-label="Add task"><i data-icon="plus"></i></button></div>
+          <div class="task-deck"></div>
+        </section>
+        <div class="widgets n2">
+          <section class="card">
+            <div class="card-head"><h2 class="card-title">To Buy List</h2><span class="pill-tag" title="Grocery day rule: every Saturday">Grocery day · Sat</span>
+              <button class="card-action" aria-label="Add item"><i data-icon="plus"></i></button></div>
+            <div class="gr-2col" style="display:grid;grid-template-columns:1fr;gap:11px"></div>
+          </section>
+          <section class="card timer-card timer-slot"></section>
+        </div>
+      </div>
+      <div class="right"><div data-mk="calendar"></div></div>
+    </div>
+    <div data-mk="companion"></div>
+  </div>
+</div>
+
+<div class="state-label">D · Neither workout nor grocery day → fallback: two name-only lists (no thumbnails)</div>
+<div class="frame" data-page="home" data-title="Daily Feed">
+  <div class="main">
+    <div class="home">
+      <div class="left">
+        <section class="card tasks-card">
+          <div class="card-head"><h2 class="card-title">Today’s Tasks</h2><span class="count">5</span>
+            <button class="see-all" style="margin-left:auto">See all</button><button class="card-action" style="margin-left:0" aria-label="Add task"><i data-icon="plus"></i></button></div>
+          <div class="task-deck"></div>
+        </section>
+        <div class="widgets n2">
+          <section class="card">
+            <div class="card-head"><span style="color:var(--accent-youtube)"><i data-icon="youtube"></i></span><h2 class="card-title">Latest uploads</h2>
+              <button class="see-all" style="margin-left:auto">Open</button></div>
+            <div class="name-list" id="ytNames"></div>
+          </section>
+          <section class="card">
+            <div class="card-head"><span style="color:var(--accent-twitch)"><i data-icon="twitch"></i></span><h2 class="card-title">Live now</h2><span class="count">4</span>
+              <button class="see-all" style="margin-left:auto">Open</button></div>
+            <div class="name-list" id="twNames"></div>
+          </section>
+        </div>
+      </div>
+      <div class="right"><div data-mk="calendar"></div></div>
+    </div>
+    <div data-mk="companion"></div>
+  </div>
+</div>
+
+<div class="state-label">E · All optional modules off (only Home + Tasks + Calendar) → tasks card grows and shows every task; no stack</div>
+<div class="frame" data-page="home" data-title="Daily Feed" data-modules="home">
+  <div class="main">
+    <div class="home">
+      <div class="left">
+        <section class="card tasks-card" style="height:auto">
+          <div class="card-head"><h2 class="card-title">Today’s Tasks</h2><span class="count">5</span>
+            <button class="card-action" aria-label="Add task"><i data-icon="plus"></i></button></div>
+          <div class="tasks-all" style="display:grid;grid-template-columns:repeat(3,var(--size-taskCardWidth));gap:var(--space-taskGap) var(--space-taskGap)"></div>
+        </section>
+      </div>
+      <div class="right"><div data-mk="calendar"></div></div>
+    </div>
+    <div data-mk="companion"></div>
+  </div>
+</div>
+
+<div class="state-label">F · First run, nothing set up yet</div>
+<div class="frame" data-page="home" data-title="Daily Feed" data-modules="home">
+  <div class="main">
+    <div class="home">
+      <div class="left">
+        <section class="card tasks-card">
+          <div class="card-head"><h2 class="card-title">Today’s Tasks</h2><button class="card-action" aria-label="Add task"><i data-icon="plus"></i></button></div>
+          <div class="empty" style="padding-top:30px">
+            <div class="art"><i data-icon="check"></i></div>
+            <h3>No tasks yet</h3>
+            <p>Add the first thing you want to get done today. Tasks show up here as cards.</p>
+            <button class="btn">Add a task</button>
+          </div>
+        </section>
+        <section class="card" style="flex-direction:row;align-items:center;gap:var(--space-xl)">
+          <div class="empty" style="padding:0;align-items:flex-start;text-align:left;flex:1">
+            <h3>Make the Daily Feed yours</h3>
+            <p style="max-width:none">Pick which modules you want (feeds, workouts, groceries, calendar, diary), then import your YouTube subscriptions and log in to Twitch. Takes about two minutes.</p>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;flex:none">
+            <button class="btn">Start setup</button><button class="btn ghost small">Later</button>
+          </div>
+        </section>
+      </div>
+      <div class="right"><div data-mk="calendar" data-arg='{"deadlines":[],"star":[],"green":[],"red":[]}'></div></div>
+    </div>
+    <div data-mk="companion" data-bubble="Hi! Let’s set things up."></div>
+  </div>
+</div>
+
+<div class="state-label">G · Minimum window 1000 × 700 (busy day): right column collapses into a compact date chip; companion hidden; page scrolls</div>
+<div class="frame min-size" data-page="home" data-title="Daily Feed"
+     data-title-extra='<button class="chip" style="margin-left:auto"><svg class="ic" style="width:16px;height:16px"><use href="#i-calendar"/></svg>Sat 14 Nov · <span style="color:var(--calendar-highlight)">2 deadlines</span> this week</button>'>
+  <div class="main" style="padding-right:30px">
+    <div class="home" style="grid-template-columns:1fr;padding-top:10px">
+      <div class="left">
+        <section class="card tasks-card">
+          <div class="card-head"><h2 class="card-title">Today’s Tasks</h2><span class="count">5</span>
+            <button class="see-all" style="margin-left:auto">See all</button><button class="card-action" style="margin-left:0" aria-label="Add task"><i data-icon="plus"></i></button></div>
+          <div class="task-deck"></div>
+        </section>
+        <div class="widgets">
+          <section class="card"><div class="card-head"><h2 class="card-title">Today’s Workouts</h2></div><div class="list wo3"></div></section>
+          <section class="card"><div class="card-head"><h2 class="card-title">To Buy List</h2><button class="card-action" aria-label="Add item"><i data-icon="plus"></i></button></div><div class="list gr3"></div></section>
+          <section class="card timer-card timer-slot"></section>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  const woHtml = (items = FX.workout) => items.map(w => {
+    const firstOpen = w.sets.findIndex(s => s === null);
+    return `<div class="wo-item${w.done ? ' complete' : ''}"><div class="top"><span class="name">${w.name}</span>${w.level ? `<span class="lvl">${w.level}</span>` : ''}<span class="tgt">${w.target}${w.unit ? ' · ' + w.unit : ''}</span></div>
+      <div class="sets">${w.sets.map((s, i) => s !== null ? `<span class="set done">${s}</span>` : `<span class="set${i === firstOpen ? ' next' : ''}">${i === firstOpen ? '+' : '–'}</span>`).join('')}</div></div>`;
+  }).join('');
+  const grHtml = (items = FX.groceries) => items.map(g =>
+    `<div class="pill-row${g.checked ? ' done' : ''}"><span class="checkbox${g.checked ? ' on' : ''}" style="--cb:var(--accent-groceries)">${icon('check')}</span>${g.name}${g.qty ? `<span class="qty">${g.qty}</span>` : ''}</div>`).join('');
+
+  document.getElementById('woA').innerHTML = woHtml();
+  document.getElementById('grA').innerHTML = grHtml();
+
+  const timerHtml = document.querySelector('.timer-card').innerHTML;
+  document.querySelectorAll('.timer-slot').forEach(el => el.innerHTML = timerHtml);
+  document.querySelectorAll('.wo-wide').forEach(el => el.innerHTML = woHtml().replaceAll('min-height: 81px', ''));
+  document.querySelectorAll('.wo3').forEach(el => el.innerHTML = woHtml());
+  document.querySelectorAll('.gr3').forEach(el => el.innerHTML = grHtml());
+  document.querySelectorAll('.gr-2col').forEach(el => { el.style.gridTemplateColumns = '1fr 1fr'; el.innerHTML = grHtml(); });
+  document.querySelectorAll('.tasks-all').forEach(el => el.innerHTML = FX.tasks.map(t => MK.task(t)).join(''));
+
+  document.getElementById('ytNames').innerHTML = FX.youtube.slice(0, 6).map(v =>
+    `<div class="name-row"><span class="grow">${MK.esc(v.title)}</span><span class="ch">${MK.esc(v.channel)}</span></div>`).join('');
+  document.getElementById('twNames').innerHTML = FX.twitch.filter(v => v.live).map(v =>
+    `<div class="name-row"><span class="live-dot"></span><span class="ch" style="width:130px;color:var(--text-body);font-size:var(--font-body-size)">${MK.esc(v.channel)}</span><span class="grow secondary" style="font-size:var(--font-small-size)">${MK.esc(v.title)}</span><span class="when">${v.viewers}</span></div>`).join('');
+
+  // Task deck: sorted by priority (1 = high) so the most important task is always first. As many cards as fit
+  // show at full size; the rest stack at the end, each one smaller, so every due task stays visible.
+  // The last slot is the add card. All moves are springs (juice.js), so reflows feel physical.
+  const CARD_W = 222, GAP = 24, ADD_W = 56, MIN_PEEK = 18, MAX_PEEK = 46, MIN_FRONT = 0.62;
+  const CATS = [['work', 'Work'], ['lifestyle', 'Life'], ['entertainment', 'Fun']];
+  const PRIOS = [[1, 'High'], [2, 'Med'], [3, 'Low']];
+  let nextId = 1;
+
+  function deck(root) {
+    const card = root.closest('.tasks-card');
+    const count = card.querySelector('.count');
+    const tasks = FX.tasks.map(t => ({ ...t, id: nextId++ }));
+    const els = new Map();
+    const form = { priority: 2, category: 'work' };
+
+    const add = document.createElement('div');
+    add.className = 'add-card';
+    add.tabIndex = 0;
+    add.setAttribute('role', 'button');
+    add.setAttribute('aria-label', 'Add task');
+    add.innerHTML = `<span class="plus">${icon('plus')}</span>
+      <div class="task-form">
+        <input class="f-title" placeholder="Task name" aria-label="Task name">
+        <textarea class="f-body" placeholder="Description" aria-label="Description"></textarea>
+        <span class="lbl">Priority</span>
+        <div class="opts prios">${PRIOS.map(([p, n]) => `<button type="button" data-p="${p}">${n}</button>`).join('')}</div>
+        <span class="lbl">Type</span>
+        <div class="opts types">${CATS.map(([c, n]) => `<button type="button" data-c="${c}">${n}</button>`).join('')}</div>
+        <div class="foot"><span class="hint">Esc to discard</span><button type="button" class="done-btn">Done</button></div>
+      </div>`;
+    root.append(add);
+    const title = add.querySelector('.f-title'), body = add.querySelector('.f-body');
+    const isOpen = () => add.classList.contains('open');
+
+    // Work first, fun last; the chosen priority only orders tasks within their category.
+    const RANK = { work: 0, lifestyle: 1, entertainment: 2 };
+    const sorted = () => tasks.filter(t => !t.leaving)
+      .sort((a, b) => RANK[a.category] - RANK[b.category] || a.priority - b.priority || a.id - b.id);
+
+    function layout(snap = false) {
+      const W = root.clientWidth, list = sorted(), n = list.length;
+      const addW = isOpen() ? CARD_W : ADD_W;
+      const fitsAll = n * (CARD_W + GAP) + addW <= W;
+      // Keep as many full-size cards as possible while the stack's front card stays readable (>= MIN_FRONT).
+      const stackEnd = W - addW - GAP;
+      const front = f => Math.min(0.88, (stackEnd - f * (CARD_W + GAP) - (n - f - 1) * MIN_PEEK) / CARD_W);
+      let full = n;
+      if (!fitsAll) for (full = n - 1; full > 1 && front(full) < MIN_FRONT; full--);
+      const stackStart = full * (CARD_W + GAP), m = n - full, s0 = Math.max(0.5, front(full));
+      const scale = k => Math.max(0.4, s0 * Math.pow(0.9, k));
+      const r0 = stackStart + CARD_W * s0;
+      const peek = m > 1 ? Math.max(4, Math.min(MAX_PEEK, (stackEnd - r0) / (m - 1))) : 0;
+      const move = snap ? (el, v) => Spring.set(el, v) : (el, v) => Spring.to(el, v, 'layout');
+
+      list.forEach((t, i) => {
+        const el = els.get(t.id), k = i - full, stacked = k >= 0;
+        // Stacked cards: right edges spaced evenly, so each smaller card peeks out behind the one before it.
+        const s = stacked ? scale(k) : 1;
+        const x = stacked ? r0 + k * peek - CARD_W * s : i * (CARD_W + GAP);
+        el.classList.toggle('stacked', stacked);
+        el.style.zIndex = stacked ? 100 - k : 200;
+        el.style.setProperty('--mix', stacked ? Math.min(80, 30 + 18 * k) + '%' : '0%');
+        el.dataset.lift = stacked ? -14 : -4;
+        move(el, { x, s });
+      });
+      add.style.zIndex = 300;
+      move(add, { x: fitsAll ? n * (CARD_W + GAP) : W - addW, w: addW });
+      count.textContent = tasks.filter(t => !t.leaving && !t.done).length;
+    }
+
+    function mount(t, from) {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = MK.task(t);
+      const el = tmp.firstElementChild;
+      el.dataset.id = t.id;
+      els.set(t.id, el);
+      root.insertBefore(el, add);
+      if (from) Spring.set(el, from);
+      return el;
+    }
+
+    const bump = () => Spring.pop(count, 1.35);
+
+    // ---- add card ----
+    const setOpt = (sel, attr, v) => add.querySelectorAll(sel + ' button').forEach(b => b.classList.toggle('on', b.dataset[attr] == v));
+    function open() {
+      if (isOpen()) return;
+      form.priority = 2; form.category = 'work';
+      setOpt('.prios', 'p', 2); setOpt('.types', 'c', 'work');
+      add.classList.add('open', 'work');
+      add.removeAttribute('role'); add.removeAttribute('tabindex');
+      Spring.set(add, { s: 0.92 });
+      Spring.to(add, { s: 1 }, 'bouncy');
+      layout();
+      title.focus({ preventScroll: true });
+    }
+    function close() {
+      title.value = body.value = '';
+      add.classList.remove('open', ...CATS.map(c => c[0]));
+      add.setAttribute('role', 'button'); add.tabIndex = 0;
+      layout();
+    }
+    function discard() {
+      // Squash and drop away, then the outline springs back in its slot.
+      Spring.to(add, { s: 0.85, y: 18, o: 0.4 }, 'press', () => {
+        close();
+        Spring.set(add, { s: 0.6, y: 0, o: 1 });
+        Spring.to(add, { s: 1 }, 'bouncy');
+      });
+    }
+    function commit() {
+      const name = title.value.trim();
+      if (!name) { Spring.kick(add, 'r', 140, 'shake'); title.focus(); return; }
+      const t = { id: nextId++, title: name, body: body.value.trim(), category: form.category, priority: form.priority, due: 'Today' };
+      tasks.push(t);
+      const el = mount(t, { x: Spring.get(add, 'x'), s: 1, y: 0 });
+      Spring.pop(el, 0.9);
+      close();
+      Spring.set(add, { s: 0.4 });
+      Spring.to(add, { s: 1 }, 'bouncy');
+      bump();
+    }
+
+    add.addEventListener('click', e => {
+      if (!isOpen()) return open();
+      const b = e.target.closest('.opts button');
+      if (b && b.dataset.p) { form.priority = +b.dataset.p; setOpt('.prios', 'p', form.priority); Spring.pop(b, 0.8); }
+      if (b && b.dataset.c) {
+        add.classList.remove(form.category);
+        form.category = b.dataset.c;
+        add.classList.add(form.category);
+        setOpt('.types', 'c', form.category);
+        Spring.pop(b, 0.8);
+        Spring.kick(add, 'r', 25);
+      }
+      if (e.target.closest('.done-btn')) commit();
+    });
+    add.addEventListener('keydown', e => {
+      if (!isOpen() && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); open(); }
+      else if (e.key === 'Enter' && (e.target === title || e.ctrlKey)) { e.preventDefault(); commit(); }
+    });
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape' && isOpen()) { e.preventDefault(); discard(); }
+    });
+    card.querySelector('.card-action[aria-label="Add task"]')?.addEventListener('click', open);
+
+    // ---- completing a task: a beat to enjoy the check, then it lifts away and the deck closes the gap ----
+    root.addEventListener('taskdone', e => {
+      const el = e.target, t = tasks.find(t => t.id == el.dataset.id);
+      if (!t) return;
+      t.done = e.detail.done;
+      clearTimeout(el._leave);
+      if (!t.done) return layout();
+      el._leave = setTimeout(() => {
+        t.leaving = true;
+        layout();
+        bump();
+        el.style.zIndex = 400;
+        Spring.to(el, { y: -40, o: 0, s: Spring.get(el, 's') * 0.9 }, 'layout', () => {
+          el.remove(); els.delete(t.id); tasks.splice(tasks.indexOf(t), 1);
+        });
+      }, 520);
+    });
+
+    // First paint: deal the cards in from below, one after another.
+    sorted().forEach(t => mount(t));
+    layout(true);
+    [...els.values(), add].forEach((el, i) => {
+      Spring.set(el, { y: 40, o: 0 });
+      setTimeout(() => Spring.to(el, { y: 0, o: 1 }, 'bouncy'), 60 + i * 55);
+    });
+    new ResizeObserver(() => layout()).observe(root);
+  }
+  document.querySelectorAll('.task-deck').forEach(deck);
+</script>
+</body>
+</html>

@@ -1,0 +1,750 @@
+// The Groceries page (mockup ui/screens/groceries.html A and C) and its home widget, "To Buy List"
+// (home.html A and C). Items are grouped by aisle in two columns; checked items move to their own
+// section until "Clear checked". Rust: src/groceries_view.rs.
+import { Scroller } from "scroll.slint";
+import { Theme, Tok } from "tokens.slint";
+import { Squishy, TextField, BackLink, WeekLayout } from "common.slint";
+import { Chip } from "feed.slint";
+import { AccentButton, GhostButton } from "import.slint";
+import { Toggle } from "settings.slint";
+
+export struct SuggestionData {
+    name: string,
+    // "bought 6× · Dairy & eggs"
+    info: string,
+}
+
+export struct StapleData {
+    id: int,
+    name: string,
+    // "every week"
+    interval: string,
+    enabled: bool,
+}
+
+export struct TripData {
+    // "Sat 7 Nov"
+    date: string,
+    // "14 items"
+    items: string,
+}
+
+export struct GroceryRow {
+    // 0 aisle heading, 1 item
+    kind: int,
+    id: int,
+    // Item name, or the aisle's name for a heading.
+    name: string,
+    qty: string,
+    note: string,
+    checked: bool,
+    // Items under a heading.
+    count: int,
+}
+
+export global Groceries {
+    // The list, split into two balanced columns of aisle headings and items.
+    in property <[GroceryRow]> left;
+    in property <[GroceryRow]> right;
+    in property <[GroceryRow]> checked;
+    in property <int> open-count;
+    // The add field and its aisle (-1 = where it went last time, else "Other").
+    in-out property <string> text;
+    in-out property <int> aisle: -1;
+    in property <[string]> aisles;
+    callback add(string);
+    callback toggle(int);
+    callback remove(int);
+    callback clear-checked();
+    // "Cleared 2 checked items", with Undo.
+    in property <string> undo-text;
+    callback undo();
+    // Grocery day: "Grocery day · today" or "Next grocery day · Sat 21 Nov".
+    in property <bool> is-today;
+    in property <string> day-label;
+    in property <int> day;
+    callback set-day(int);
+    // The home widget: open items first, then checked ones, cut to fit; `widget-more` were left out.
+    in property <[GroceryRow]> widget;
+    in property <int> widget-more;
+    callback open-page();
+
+    // Suggestions from past items while typing; picking one adds it to its usual aisle.
+    in property <[SuggestionData]> suggestions;
+    callback typed(string);
+    callback pick(int);
+    // Empty list: "3 staples will come back on Saturday: eggs, Greek yogurt, lemons."
+    in property <string> empty-hint;
+
+    // Staples (come back on grocery day after their interval) and past trips.
+    in property <[StapleData]> staples;
+    in-out property <bool> staple-open;
+    in-out property <string> staple-text;
+    callback add-staple(string);
+    callback toggle-staple(int);
+    // Week → 2 weeks → month → week.
+    callback cycle-interval(int);
+    callback remove-staple(int);
+    in property <[TripData]> trips;
+
+    // Shopping mode: the open items in one column, then the basket.
+    in-out property <bool> shopping;
+    // Open items as aisle headings and items in shop order (for shopping mode).
+    in property <[GroceryRow]> shop;
+    callback done-shopping();
+}
+
+component Card inherits Rectangle {
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+}
+
+// Round check: an empty ring, or filled with a tick.
+component RoundCheck inherits Squishy {
+    in property <bool> on;
+    width: 20px;
+    height: 20px;
+    depth: 0.8;
+    border-radius: 10px;
+    border-width: root.on ? 0 : 1.5px;
+    border-color: Theme.c.text-dimmed;
+    background: root.on ? Theme.c.accent-groceries : root.has-hover ? Theme.c.bg-hover : transparent;
+    if root.on: Image {
+        source: @image-url("icons/check.svg");
+        width: 14px;
+        height: 14px;
+        colorize: Theme.c.text-on-accent;
+    }
+}
+
+// Text with a line through it when `struck` (Slint has no text decoration).
+component StrikeText inherits Rectangle {
+    in property <string> text;
+    in property <bool> struck;
+    in property <length> font-size: Tok.font-body-size;
+    in property <color> ink: Theme.c.text-body;
+    min-width: 0;
+    preferred-width: label.preferred-width;
+    height: label.preferred-height;
+    label := Text {
+        width: parent.width;
+        text: root.text;
+        font-size: root.font-size;
+        color: root.struck ? Theme.c.text-dimmed : root.ink;
+        overflow: elide;
+    }
+    if root.struck && root.text != "": Rectangle {
+        y: parent.height / 2;
+        width: min(parent.width, label.preferred-width);
+        height: 1px;
+        background: Theme.c.text-dimmed;
+    }
+}
+
+component ItemRow inherits Rectangle {
+    in property <GroceryRow> item;
+    in property <bool> removable: true;
+    // Shopping mode: bigger targets.
+    in property <bool> large;
+    height: root.large ? 40px : 30px;
+    border-radius: self.height / 2;
+    background: Theme.c.bg-inset;
+    hover := TouchArea { }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            RoundCheck {
+                on: root.item.checked;
+                clicked => { Groceries.toggle(root.item.id); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            StrikeText {
+                text: root.item.name;
+                struck: root.item.checked;
+            }
+        }
+        if root.item.note != "": Text {
+            text: root.item.note;
+            font-size: 11px;
+            color: Theme.c.text-tertiary;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            StrikeText {
+                text: root.item.qty;
+                struck: root.item.checked;
+                font-size: 12px;
+                ink: Theme.c.text-tertiary;
+            }
+        }
+        // Remove (added by mistake): only while the pointer is on an unchecked row.
+        if root.removable && !root.item.checked && hover.has-hover: VerticalLayout {
+            alignment: center;
+            Squishy {
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                background: self.has-hover ? Theme.c.bg-hover : transparent;
+                Image { source: @image-url("icons/close.svg"); width: 12px; height: 12px; colorize: Theme.c.text-tertiary; }
+                clicked => { Groceries.remove(root.item.id); }
+            }
+        }
+    }
+}
+
+component AisleHeading inherits HorizontalLayout {
+    in property <GroceryRow> item;
+    height: 26px;
+    spacing: 6px;
+    padding-left: 2px;
+    alignment: start;
+    Text { text: root.item.name; color: Theme.c.text-section; vertical-alignment: bottom; }
+    Text { text: root.item.count; color: Theme.c.text-tertiary; vertical-alignment: bottom; }
+}
+
+component Column inherits VerticalLayout {
+    in property <[GroceryRow]> rows;
+    spacing: 6px;
+    alignment: start;
+    for r in root.rows: VerticalLayout {
+        if r.kind == 0: AisleHeading { item: r; }
+        if r.kind == 1: ItemRow { item: r; }
+    }
+}
+
+// "Dairy & eggs ⌄" with a menu of aisles, for the item being added.
+component AislePicker inherits Squishy {
+    property <string> label: Groceries.aisle < 0 ? "Auto aisle" : Groceries.aisles[Groceries.aisle];
+    height: 34px;
+    width: 150px;
+    depth: 0.95;
+    border-radius: Tok.radius-button;
+    border-width: 1px;
+    border-color: Theme.c.border-control;
+    background: self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        Text { text: root.label; vertical-alignment: center; color: Theme.c.text-body; overflow: elide; }
+        Rectangle { horizontal-stretch: 1; }
+        VerticalLayout {
+            alignment: center;
+            Image { source: @image-url("icons/chevron-down.svg"); width: 14px; height: 14px; colorize: Theme.c.text-tertiary; }
+        }
+    }
+    clicked => { menu.show(); }
+    menu := PopupWindow {
+        x: 0;
+        y: root.height + 4px;
+        width: root.width;
+        Rectangle {
+            background: Theme.c.bg-card;
+            border-radius: Tok.radius-button;
+            border-width: 1px;
+            border-color: Theme.c.border-card;
+            drop-shadow-blur: 12px;
+            drop-shadow-color: #00000026;
+            VerticalLayout {
+                padding: 4px;
+                for name[i] in ["Auto aisle"]: Squishy {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: self.has-hover ? Theme.c.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        Text { text: name; vertical-alignment: center; color: Theme.c.text-tertiary; }
+                    }
+                    clicked => { Groceries.aisle = -1; }
+                }
+                for name[i] in Groceries.aisles: Squishy {
+                    height: 28px;
+                    border-radius: 6px;
+                    background: Groceries.aisle == i ? Theme.c.bg-row-selected : self.has-hover ? Theme.c.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        Text { text: name; vertical-alignment: center; color: Theme.c.text-body; }
+                    }
+                    clicked => { Groceries.aisle = i; }
+                }
+            }
+        }
+    }
+}
+
+component UndoBar inherits Rectangle {
+    height: 40px;
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-tooltip;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 6px;
+        spacing: Tok.space-s;
+        Text { text: "✓  " + Groceries.undo-text; color: Theme.c.text-tooltip; vertical-alignment: center; }
+        Squishy {
+            width: 60px;
+            border-radius: Tok.radius-button;
+            background: self.has-hover ? Theme.c.bg-tooltip.brighter(40%) : transparent;
+            Text { text: "Undo"; font-weight: 600; color: Theme.c.accent-home-soft; }
+            clicked => { Groceries.undo(); }
+        }
+    }
+}
+
+component CountPill inherits Rectangle {
+    in property <string> text;
+    height: 21px;
+    width: t.preferred-width + 18px;
+    border-radius: self.height / 2;
+    background: Theme.c.bg-inset;
+    t := Text { text: root.text; color: Theme.c.text-tertiary; }
+}
+
+component SectionTitle inherits Text {
+    font-size: Tok.font-section-size;
+    color: Theme.c.text-section;
+    vertical-alignment: center;
+}
+
+// Right column: staples that come back by themselves.
+component StaplesCard inherits Card {
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 14px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 4px;
+        HorizontalLayout {
+            height: 28px;
+            spacing: Tok.space-s;
+            SectionTitle { text: "Staples"; }
+            Text { text: "come back by themselves"; font-size: 12px; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            Squishy {
+                width: 28px;
+                height: 28px;
+                depth: 0.8;
+                border-radius: 14px;
+                background: self.has-hover ? Theme.c.bg-hover : transparent;
+                Image { source: @image-url("icons/plus.svg"); width: 16px; height: 16px; colorize: Theme.c.text-section; }
+                clicked => { Groceries.staple-open = !Groceries.staple-open; }
+            }
+        }
+        if Groceries.staple-open: TextField {
+            text <=> Groceries.staple-text;
+            placeholder: "New staple, e.g. “eggs 12” (Enter)";
+            accepted(t) => { Groceries.add-staple(t); }
+        }
+        if Groceries.staples.length == 0 && !Groceries.staple-open: Text {
+            text: "Things you always buy, like eggs or milk. They go back on the list on grocery day.";
+            font-size: 12px;
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        for s in Groceries.staples: Rectangle {
+            height: 36px;
+            hover := TouchArea { }
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: s.name;
+                    color: s.enabled ? Theme.c.text-body : Theme.c.text-dimmed;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                Rectangle { horizontal-stretch: 1; }
+                if hover.has-hover: VerticalLayout {
+                    alignment: center;
+                    Squishy {
+                        width: 18px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: self.has-hover ? Theme.c.bg-hover : transparent;
+                        Image { source: @image-url("icons/close.svg"); width: 12px; height: 12px; colorize: Theme.c.text-tertiary; }
+                        clicked => { Groceries.remove-staple(s.id); }
+                    }
+                }
+                // Click the interval to change it.
+                Squishy {
+                    width: interval.preferred-width + 12px;
+                    depth: 0.92;
+                    border-radius: 6px;
+                    background: self.has-hover ? Theme.c.bg-hover : transparent;
+                    interval := Text { text: s.interval; font-size: 12px; color: Theme.c.text-tertiary; }
+                    clicked => { Groceries.cycle-interval(s.id); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Toggle {
+                        on: s.enabled;
+                        accent: Theme.c.accent-groceries;
+                        toggled => { Groceries.toggle-staple(s.id); }
+                    }
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.c.border-subtle; }
+        }
+    }
+}
+
+component TripsCard inherits Card {
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 16px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 4px;
+        HorizontalLayout {
+            height: 28px;
+            SectionTitle { text: "Past trips"; }
+        }
+        if Groceries.trips.length == 0: Text {
+            text: "Each time you clear the basket, the trip is kept here.";
+            font-size: 12px;
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        for t in Groceries.trips: Rectangle {
+            height: 32px;
+            HorizontalLayout {
+                Text { text: t.date; color: Theme.c.text-body; vertical-alignment: center; }
+                Rectangle { horizontal-stretch: 1; }
+                Text { text: t.items; font-size: 12px; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; background: Theme.c.border-subtle; }
+        }
+        Text {
+            text: "Kept for 8 weeks to power suggestions, then trimmed.";
+            font-size: 12px;
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// The list (mockup A and C).
+component ListCard inherits Card {
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 18px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 28px;
+            spacing: Tok.space-s;
+            SectionTitle { text: "To Buy"; }
+            if Groceries.open-count > 0: VerticalLayout {
+                alignment: center;
+                CountPill { text: "\{Groceries.open-count} left"; }
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 21px;
+                    width: day-text.preferred-width + 18px;
+                    border-radius: self.height / 2;
+                    background: Groceries.is-today ? Theme.c.status-success-bg : Theme.c.bg-inset;
+                    day-text := Text {
+                        text: Groceries.day-label;
+                        font-size: 12px;
+                        color: Groceries.is-today ? Theme.c.status-success : Theme.c.text-tertiary;
+                    }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if Groceries.open-count + Groceries.checked.length > 0: AccentButton {
+                height: 28px;
+                text: "Start shopping";
+                accent: Theme.c.accent-groceries;
+                clicked => { Groceries.shopping = true; }
+            }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            TextField {
+                horizontal-stretch: 1;
+                text <=> Groceries.text;
+                placeholder: "Add an item, e.g. “eggs 12” or “rice 2 kg”";
+                accepted(t) => { Groceries.add(t); }
+                edited(t) => { Groceries.typed(t); }
+            }
+            AislePicker { }
+        }
+        if Groceries.suggestions.length > 0: Rectangle {
+            border-radius: Tok.radius-button;
+            border-width: 1px;
+            border-color: Theme.c.border-card;
+            background: Theme.c.bg-card;
+            VerticalLayout {
+                padding: 4px;
+                for sug[i] in Groceries.suggestions: Squishy {
+                    height: 30px;
+                    depth: 0.98;
+                    border-radius: 6px;
+                    background: self.has-hover ? Theme.c.bg-hover : transparent;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image { source: @image-url("icons/refresh.svg"); width: 13px; height: 13px; colorize: Theme.c.text-tertiary; }
+                        }
+                        Text { text: sug.name; color: Theme.c.text-body; vertical-alignment: center; }
+                        Rectangle { horizontal-stretch: 1; }
+                        Text { text: sug.info; font-size: 12px; color: Theme.c.text-tertiary; vertical-alignment: center; }
+                    }
+                    clicked => { Groceries.pick(i); }
+                }
+            }
+        }
+
+        if Groceries.open-count == 0 && Groceries.checked.length == 0: VerticalLayout {
+            padding-top: 48px;
+            padding-bottom: 48px;
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    border-radius: 22px;
+                    background: Theme.c.bg-inset;
+                    Image {
+                        source: @image-url("icons/groceries.svg");
+                        width: 22px;
+                        height: 22px;
+                        colorize: Theme.c.text-tertiary;
+                    }
+                }
+            }
+            Text { text: "List is empty"; font-weight: 600; horizontal-alignment: center; color: Theme.c.text-section; }
+            Text {
+                text: Groceries.empty-hint;
+                horizontal-alignment: center;
+                color: Theme.c.text-tertiary;
+                wrap: word-wrap;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 18px;
+            Column { horizontal-stretch: 1; rows: Groceries.left; }
+            Column { horizontal-stretch: 1; rows: Groceries.right; }
+        }
+
+        if Groceries.checked.length > 0: Rectangle { height: 1px; background: Theme.c.border-subtle; }
+        if Groceries.checked.length > 0: HorizontalLayout {
+            height: 28px;
+            spacing: 6px;
+            Text { text: "Checked"; color: Theme.c.text-section; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                CountPill { text: Groceries.checked.length; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton {
+                height: 28px;
+                text: "Clear checked";
+                clicked => { Groceries.clear-checked(); }
+            }
+        }
+        // Checked items in two columns, filled row by row.
+        if Groceries.checked.length > 0: Rectangle {
+            property <length> gap: 18px;
+            property <length> col-w: (self.width - self.gap) / 2;
+            height: ceil(Groceries.checked.length / 2) * 36px - 6px;
+            for item[i] in Groceries.checked: ItemRow {
+                x: mod(i, 2) * (parent.col-w + parent.gap);
+                y: floor(i / 2) * 36px;
+                width: parent.col-w;
+                item: item;
+            }
+        }
+        if Groceries.undo-text != "": HorizontalLayout {
+            alignment: start;
+            UndoBar { }
+        }
+
+        Rectangle { height: 1px; background: Theme.c.border-subtle; }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            Text { text: "Grocery day"; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            Rectangle { width: 6px; }
+            for d[c] in WeekLayout.days: Chip {
+                text: WeekLayout.names[c];
+                on: Groceries.day == d;
+                clicked => { Groceries.set-day(d); }
+            }
+        }
+        Text {
+            text: "On grocery day the list also shows on the home page, and due staples come back.";
+            font-size: 12px;
+            color: Theme.c.text-tertiary;
+        }
+    }
+}
+
+// Shopping mode (mockup B): one column, bigger rows; checked items sink into the basket.
+component ShoppingCard inherits Card {
+    property <int> total: Groceries.open-count + Groceries.checked.length;
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 20px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: Tok.space-s;
+            SectionTitle { text: "\{Groceries.checked.length} of \{root.total}"; }
+            Text { text: "in the basket"; font-size: 12px; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            Rectangle { horizontal-stretch: 1; }
+            AccentButton {
+                height: 30px;
+                text: "Done shopping";
+                accent: Theme.c.accent-groceries;
+                clicked => { Groceries.done-shopping(); }
+            }
+        }
+        Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.c.bg-inset;
+            Rectangle {
+                x: 0;
+                width: root.total == 0 ? 0 : parent.width * Groceries.checked.length / root.total;
+                border-radius: 3px;
+                background: Theme.c.accent-groceries;
+                animate width { duration: 200ms; easing: ease-out; }
+            }
+        }
+        for r in Groceries.shop: VerticalLayout {
+            if r.kind == 0: Text {
+                height: 30px;
+                text: r.name;
+                font-weight: 600;
+                color: Theme.c.text-section;
+                vertical-alignment: bottom;
+            }
+            if r.kind == 1: ItemRow { item: r; large: true; removable: false; }
+        }
+        if Groceries.open-count == 0: Text {
+            height: 40px;
+            text: "Everything is in the basket.";
+            color: Theme.c.status-success;
+            vertical-alignment: center;
+        }
+        if Groceries.checked.length > 0: Rectangle { height: 1px; background: Theme.c.border-subtle; }
+        if Groceries.checked.length > 0: HorizontalLayout {
+            height: 30px;
+            spacing: 6px;
+            Text { text: "In the basket"; color: Theme.c.text-section; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                CountPill { text: Groceries.checked.length; }
+            }
+        }
+        for r in Groceries.checked: ItemRow { item: r; large: true; removable: false; }
+    }
+}
+
+export component GroceriesPage inherits Rectangle {
+    // Staples and trips sit beside the list when there is room, under it otherwise.
+    property <bool> two-col: root.width >= 1150px;
+    Scroller {
+        VerticalLayout {
+            padding-top: Groceries.shopping ? 0 : 22px;
+            padding-bottom: 24px;
+            spacing: Tok.space-widget-gap;
+            alignment: start;
+            if Groceries.shopping: HorizontalLayout {
+                alignment: start;
+                BackLink {
+                    text: "Back to list";
+                    clicked => { Groceries.shopping = false; }
+                }
+            }
+            if Groceries.shopping: HorizontalLayout {
+                alignment: center;
+                ShoppingCard { width: min(560px, root.width); }
+            }
+            if !Groceries.shopping: HorizontalLayout {
+                alignment: start;
+                spacing: Tok.space-widget-gap;
+                ListCard { width: min(800px, root.width - (root.two-col ? 313px + Tok.space-widget-gap : 0)); }
+                if root.two-col: VerticalLayout {
+                    alignment: start;
+                    spacing: Tok.space-widget-gap;
+                    StaplesCard { width: 313px; }
+                    TripsCard { width: 313px; }
+                }
+            }
+            if !Groceries.shopping && !root.two-col: HorizontalLayout {
+                alignment: start;
+                spacing: Tok.space-widget-gap;
+                StaplesCard { width: min(800px, root.width) / 2 - Tok.space-widget-gap / 2; }
+                TripsCard { width: min(800px, root.width) / 2 - Tok.space-widget-gap / 2; }
+            }
+        }
+    }
+}
+
+// The home page's "To Buy List" card, shown on grocery day (handover 15).
+export component GroceriesWidget inherits Card {
+    // Three widgets share the row: a shorter header so the row fits the column.
+    in property <bool> compact;
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 18px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 28px;
+            spacing: Tok.space-s;
+            Text {
+                text: "To Buy List";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            if Groceries.open-count > 0: VerticalLayout {
+                alignment: center;
+                CountPill { text: "\{Groceries.open-count} left"; }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton {
+                height: 28px;
+                text: root.compact ? "Open" : "Open list";
+                clicked => { Groceries.open-page(); }
+            }
+        }
+        if Groceries.widget.length == 0: Text {
+            text: "Nothing to buy. Add items on the Groceries page.";
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        for r in Groceries.widget: ItemRow { item: r; removable: false; }
+        if Groceries.widget-more > 0: Text {
+            text: "+\{Groceries.widget-more} more";
+            font-size: 12px;
+            color: Theme.c.text-tertiary;
+        }
+    }
+}

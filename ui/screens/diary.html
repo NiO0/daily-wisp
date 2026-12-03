@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Diary</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* Reading & Gaming Diary. "Now" cards on top (current game, current book), finished history below, year stats on the right.
+     Covers are optional (open question 8): with covers off, the cover slot becomes a coloured initial tile and no images load. */
+  .di-layout { flex: 1; display: grid; grid-template-columns: 1fr 330px; gap: var(--space-widgetGap); padding-top: 22px; padding-bottom: 24px; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: var(--space-widgetGap); min-height: 0; min-width: 0; }
+  .now-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-widgetGap); }
+  .now { flex-direction: row; gap: 18px; padding: 20px; }
+  .cover { width: 112px; height: 150px; border-radius: var(--radius-inset); background: var(--bg-thumbPlaceholder); flex: none; position: relative; overflow: hidden;
+    display: grid; place-items: center; color: var(--text-onAccent); font-size: 34px; font-weight: 600; }
+  .cover.game { width: 112px; height: 150px; }
+  .cover.sm { width: 40px; height: 54px; font-size: 16px; border-radius: 5px; }
+  .cover.tile { background: var(--tile); }
+  .cover .kind { position: absolute; left: 6px; top: 6px; width: 24px; height: 24px; border-radius: var(--radius-pill); background: var(--bg-badge); display: grid; place-items: center; color: var(--text-body); }
+  .cover .kind .ic { width: 15px; height: 15px; }
+  .now .body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+  .now .lbl { color: var(--text-tertiary); font-size: var(--font-small-size); text-transform: uppercase; letter-spacing: .05em; display: flex; align-items: center; gap: 6px; }
+  .now .lbl .ic { width: 14px; height: 14px; }
+  .now h3 { font-size: var(--font-cardTitle-size); font-weight: 600; color: var(--text-section); line-height: 1.25; }
+  .now .by { color: var(--text-secondary); font-size: var(--font-body-size); }
+  .bar { height: 8px; border-radius: var(--radius-pill); background: var(--scroll-track); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--acc); border-radius: var(--radius-pill); }
+  .now .stat { display: flex; justify-content: space-between; color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .now .acts { margin-top: auto; display: flex; gap: 6px; }
+
+  .hist-card { flex: 1; min-height: 0; }
+  .hist-row { display: grid; grid-template-columns: 40px 1fr 110px 104px 28px; gap: var(--space-m); align-items: center; min-height: 66px; border-top: 1px solid var(--border-subtle); }
+  .hist-row:first-child { border-top: 0; }
+  .hist-row.nocov { grid-template-columns: 1fr 110px 104px 28px; min-height: 52px; }
+  .hist-row b { display: block; color: var(--text-section); font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .hist-row .sub { color: var(--text-tertiary); font-size: var(--font-small-size); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .hist-row .sub .ic { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }
+  .hist-row .dates { color: var(--text-tertiary); font-size: var(--font-small-size); text-align: right; }
+  .hist-row .rating .ic { width: 16px; height: 16px; }
+  .hist-row.open { background: var(--bg-rowSelected); border-radius: var(--radius-inset); padding: 0 8px; margin: 0 -8px; border-top-color: transparent; }
+  .note { margin: 0 0 10px 52px; padding: 10px 12px; background: var(--bg-inset); border-radius: var(--radius-inset); color: var(--text-secondary); font-size: var(--font-body-size); }
+
+  .ystats { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-m); }
+  .ystat { background: var(--bg-inset); border-radius: var(--radius-inset); padding: 12px 14px; }
+  .ystat .k { color: var(--text-tertiary); font-size: var(--font-small-size); display: flex; align-items: center; gap: 5px; }
+  .ystat .k .ic { width: 14px; height: 14px; }
+  .ystat .v { color: var(--text-section); font-size: 24px; font-weight: 600; }
+  .months { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; align-items: end; height: 80px; margin-top: 14px; }
+  .months span { display: flex; flex-direction: column-reverse; gap: 2px; height: 100%; }
+  .months i { display: block; height: 10px; border-radius: 2px; }
+  .months i.g { background: var(--accent-twitch); } .months i.b { background: var(--accent-diary); }
+  .mlab { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; color: var(--text-tertiary); font-size: 11px; text-align: center; margin-top: 4px; }
+  .queue .list-row { min-height: 40px; }
+
+  .finish { width: 460px; }
+  .finish .who { display: flex; gap: 14px; align-items: center; }
+  .finish .who b { color: var(--text-section); display: block; }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Reading &amp; Gaming Diary</h1>
+<p class="sheet-note">A page only (no home widget). Accent is the Diary navy for books and the Twitch purple for games, so the two read apart at a glance. Covers come from the thumbnail cache only if "Show covers" is on (open question 8); otherwise each entry gets a coloured initial tile and nothing is downloaded. Entries are searchable from local search through the module's <code>SearchProvider</code>.</p>
+
+<div class="state-label">A · Covers on: currently playing + reading, finished list with a note open</div>
+<div class="frame" data-page="diary" data-title="Diary" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="toolbar" style="margin-left:var(--space-xl)"><div class="search" style="height:34px;width:300px;padding:0 14px;box-shadow:none"><i data-icon="search"></i><input placeholder="Search diary" style="font-size:var(--font-body-size)"></div></div>'>
+  <div class="main">
+    <div class="di-layout">
+      <div class="col">
+        <div class="now-row">
+          <section class="card now" style="--acc:var(--accent-twitch)">
+            <div class="cover tile" style="--tile:#3B2A55"><span class="kind"><i data-icon="controller"></i></span>ER</div>
+            <div class="body">
+              <span class="lbl"><i data-icon="controller"></i>Playing</span>
+              <h3>Elden Ring: Shadow of the Erdtree</h3><span class="by">PC · started 2 Nov</span>
+              <div class="bar"><i style="width:70%"></i></div>
+              <div class="stat"><span>38 h played</span><span>about 70%</span></div>
+              <div class="acts"><button class="btn small secondary">Update</button><button class="btn small ghost">Finished</button><button class="btn small ghost">Drop</button></div>
+            </div>
+          </section>
+          <section class="card now" style="--acc:var(--accent-diary)">
+            <div class="cover tile" style="--tile:#1A4F85"><span class="kind"><i data-icon="diary"></i></span>KH</div>
+            <div class="body">
+              <span class="lbl"><i data-icon="diary"></i>Reading</span>
+              <h3>Klara and the Sun</h3><span class="by">Kazuo Ishiguro · started 8 Nov</span>
+              <div class="bar"><i style="width:41%"></i></div>
+              <div class="stat"><span>p. 126 of 307</span><span>41%</span></div>
+              <div class="acts"><button class="btn small secondary">Update page</button><button class="btn small ghost">Finished</button><button class="btn small ghost">Drop</button></div>
+            </div>
+          </section>
+        </div>
+        <section class="card hist-card">
+          <div class="card-head"><h2 class="card-title">Finished</h2><span class="count">23</span>
+            <div class="toolbar" style="margin-left:auto"><button class="chip on">All</button><button class="chip">Games</button><button class="chip">Books</button><div class="dropdown" style="height:30px">Newest first<i data-icon="chevronDown"></i></div></div>
+            <button class="card-action" style="margin-left:0" aria-label="Add entry"><i data-icon="plus"></i></button></div>
+          <div id="histA"></div>
+        </section>
+      </div>
+      <div class="col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">2026</h2><span class="card-sub" style="margin-left:auto">so far</span></div>
+          <div class="ystats">
+            <div class="ystat"><div class="k"><i data-icon="diary"></i>Books</div><div class="v">14</div></div>
+            <div class="ystat"><div class="k"><i data-icon="controller"></i>Games</div><div class="v">9</div></div>
+            <div class="ystat"><div class="k">Pages</div><div class="v">4,210</div></div>
+            <div class="ystat"><div class="k">Hours played</div><div class="v">312</div></div>
+          </div>
+          <div class="months" id="monthsA"></div>
+          <div class="mlab"><span>J</span><span>F</span><span>M</span><span>A</span><span>M</span><span>J</span><span>J</span><span>A</span><span>S</span><span>O</span><span>N</span><span>D</span></div>
+          <div class="legend" style="margin-top:10px"><span><i style="background:var(--accent-diary)"></i>Book finished</span><span><i style="background:var(--accent-twitch)"></i>Game finished</span></div>
+        </section>
+        <section class="card queue" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Up next</h2><button class="card-action" aria-label="Add to queue"><i data-icon="plus"></i></button></div>
+          <div class="list">
+            <div class="list-row"><i data-icon="grip"></i><span class="grow">Hollow Knight: Silksong</span><span class="sub">Game</span></div>
+            <div class="list-row"><i data-icon="grip"></i><span class="grow">The Remains of the Day</span><span class="sub">Book</span></div>
+            <div class="list-row"><i data-icon="grip"></i><span class="grow">Dragon Quest III HD-2D</span><span class="sub">Game</span></div>
+            <div class="list-row"><i data-icon="grip"></i><span class="grow">ノルウェイの森 (graded reader)</span><span class="sub">Book</span></div>
+          </div>
+          <div class="card-foot">Drag to reorder. “Start” moves it to the top cards.</div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · Marking the book finished: rating, end date, optional note (dialog)</div>
+<div class="frame" data-page="diary" data-title="Diary" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries">
+  <div class="main">
+    <div class="di-layout">
+      <div class="col">
+        <div class="now-row">
+          <section class="card now" style="--acc:var(--accent-twitch)"><div class="cover tile" style="--tile:#3B2A55">ER</div><div class="body"><span class="lbl">Playing</span><h3>Elden Ring: Shadow of the Erdtree</h3><span class="by">PC · started 2 Nov</span><div class="bar"><i style="width:70%"></i></div></div></section>
+          <section class="card now" style="--acc:var(--accent-diary)"><div class="cover tile" style="--tile:#1A4F85">KH</div><div class="body"><span class="lbl">Reading</span><h3>Klara and the Sun</h3><span class="by">Kazuo Ishiguro</span><div class="bar"><i style="width:100%"></i></div></div></section>
+        </div>
+        <section class="card hist-card"><div class="card-head"><h2 class="card-title">Finished</h2><span class="count">23</span></div><div id="histB"></div></section>
+      </div>
+      <div class="col"><section class="card" style="flex:1"><div class="card-head"><h2 class="card-title">2026</h2></div></section></div>
+    </div>
+    <div class="scrim">
+      <div class="dialog finish">
+        <h2>Finished reading</h2>
+        <div class="who"><div class="cover tile sm" style="--tile:#1A4F85">KH</div><div><b>Klara and the Sun</b><span class="muted">Kazuo Ishiguro · 307 pages</span></div></div>
+        <div class="field"><label>Your rating</label><div class="rating lg"><i data-icon="star"></i><i data-icon="star"></i><i data-icon="star"></i><i data-icon="star"></i><i data-icon="star" class="off"></i></div></div>
+        <div class="two" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div class="field"><label>Started</label><div class="dropdown">Sun 8 Nov 2026<i data-icon="calendar"></i></div></div>
+          <div class="field"><label>Finished</label><div class="dropdown">Today, 14 Nov<i data-icon="calendar"></i></div></div>
+        </div>
+        <div class="field"><label>Note (optional)</label><div class="input focus" style="height:72px;align-items:flex-start;padding-top:8px"><input value="Quiet and sad. The ending landed."></div></div>
+        <div class="row-end"><button class="btn ghost">Cancel</button><button class="btn" style="--btn-bg:var(--accent-diary);--btn-fg:var(--text-onAccent)">Save to diary</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">C · Covers off (lighter: no image downloads) + nothing in progress</div>
+<div class="frame" data-page="diary" data-title="Diary" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries">
+  <div class="main">
+    <div class="di-layout">
+      <div class="col">
+        <div class="now-row">
+          <section class="card now" style="align-items:center"><div class="empty" style="padding:8px;flex:1;flex-direction:row;text-align:left"><div class="art"><i data-icon="controller"></i></div><div style="flex:1"><h3>Not playing anything</h3><p>Start a game from Up next, or add one.</p></div><button class="btn small secondary">Add game</button></div></section>
+          <section class="card now" style="align-items:center"><div class="empty" style="padding:8px;flex:1;flex-direction:row;text-align:left"><div class="art"><i data-icon="diary"></i></div><div style="flex:1"><h3>Not reading anything</h3><p>Start a book from Up next, or add one.</p></div><button class="btn small secondary">Add book</button></div></section>
+        </div>
+        <section class="card hist-card">
+          <div class="card-head"><h2 class="card-title">Finished</h2><span class="count">23</span>
+            <div class="toolbar" style="margin-left:auto"><button class="chip on">All</button><button class="chip">Games</button><button class="chip">Books</button></div></div>
+          <div id="histC"></div>
+        </section>
+      </div>
+      <div class="col"><section class="card" style="flex:1">
+        <div class="card-head"><h2 class="card-title">Display</h2></div>
+        <div style="display:flex;align-items:center;gap:var(--space-m)"><div style="flex:1"><b style="color:var(--text-section)">Show covers</b><div class="muted" style="font-size:var(--font-small-size)">Downloads one image per entry (about 2 MB for 100 entries). Off: initials only.</div></div><span class="toggle" style="--tog:var(--accent-diary)"></span></div>
+      </section></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">D · First use</div>
+<div class="frame" data-page="diary" data-title="Diary" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries">
+  <div class="main">
+    <div class="di-layout" style="grid-template-columns:1fr">
+      <section class="card" style="flex:1">
+        <div class="empty" style="margin:auto">
+          <div class="art"><i data-icon="diary"></i></div>
+          <h3>Keep track of what you read and play</h3>
+          <p>Add what you're on right now, then anything you finished recently. Ratings and notes are optional.</p>
+          <div style="display:flex;gap:8px"><button class="btn" style="--btn-bg:var(--accent-diary);--btn-fg:var(--text-onAccent)"><i data-icon="diary"></i>Add a book</button><button class="btn" style="--btn-bg:var(--accent-twitch);--btn-fg:var(--text-onAccent)"><i data-icon="controller"></i>Add a game</button></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  // [kind, title, by, rating, started, finished, tile colour, initials, note]
+  const H = [
+    ['book', 'Convenience Store Woman', 'Sayaka Murata', 4, '20 Oct', '1 Nov', '#7A3E62', 'CS', 'Short and odd. Read in two evenings.'],
+    ['game', 'Balatro', 'PC · 64 h', 5, 'Sep', '28 Oct', '#B04A3A', 'B'],
+    ['book', 'Le Petit Prince', 'Antoine de Saint-Exupéry · in French', 4, '1 Oct', '19 Oct', '#C2661E', 'PP'],
+    ['game', 'Astro Bot', 'PS5 · 18 h', 4, '2 Sep', '14 Sep', '#2C6E8F', 'AB'],
+    ['book', 'Project Hail Mary', 'Andy Weir', 5, '10 Aug', '30 Aug', '#2F5D50', 'PH'],
+    ['game', 'Starfield', 'PC · 11 h', 0, 'Jun', 'dropped', '#4A5A8B', 'S']
+  ];
+  const stars = n => n ? `<span class="rating">${[1, 2, 3, 4, 5].map(i => icon('star', i > n ? 'off' : '')).join('')}</span>` : '<span class="muted" style="font-size:var(--font-small-size)">Dropped</span>';
+  const row = (h, { covers = true, open = false } = {}) => {
+    const [k, t, by, r, s, f, tile, ini, note] = h;
+    return `<div class="hist-row${covers ? '' : ' nocov'}${open ? ' open' : ''}">${covers ? `<div class="cover tile sm" style="--tile:${tile}">${ini}</div>` : ''}
+      <div><b>${MK.esc(t)}</b><span class="sub">${icon(k === 'game' ? 'controller' : 'diary')}${MK.esc(by)}</span></div>${stars(r)}<span class="dates">${s} – ${f}</span><button class="card-action" aria-label="More">${icon('more')}</button></div>
+      ${open && note ? `<div class="note">${MK.esc(note)}</div>` : ''}`;
+  };
+  document.getElementById('histA').innerHTML = H.map((h, i) => row(h, { open: i === 0 })).join('');
+  document.getElementById('histB').innerHTML = H.slice(0, 5).map(h => row(h)).join('');
+  document.getElementById('histC').innerHTML = H.map(h => row(h, { covers: false })).join('');
+  const M = [[1, 1], [2, 0], [1, 1], [1, 2], [2, 1], [1, 0], [2, 1], [1, 1], [1, 1], [2, 1], [0, 0], [0, 0]];
+  document.getElementById('monthsA').innerHTML = M.map(([b, g], i) => `<span title="${b} books, ${g} games">${'<i class="b"></i>'.repeat(b)}${'<i class="g"></i>'.repeat(g)}</span>`).join('');
+  document.querySelectorAll('i[data-icon]').forEach(el => { el.outerHTML = icon(el.dataset.icon, el.className); });
+</script>
+</body>
+</html>

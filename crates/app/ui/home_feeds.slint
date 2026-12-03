@@ -1,0 +1,179 @@
+// The home page's fallback (mockup ui/screens/home.html D, handover 15): with no day module active, two
+// name-only lists, the newest YouTube uploads and who is live on Twitch. No thumbnails here. A click plays
+// the entry on its feed page. Rust: feed_view.rs sets `YtFeed.latest`, twitch_view.rs `TwFeed.live-now`.
+import { Theme, Tok } from "tokens.slint";
+import { Squishy } from "common.slint";
+import { FeedCardData, YtFeed } from "feed.slint";
+import { TwFeed } from "twitch.slint";
+import { GhostButton } from "import.slint";
+
+component ListCard inherits Rectangle {
+    in property <image> icon;
+    in property <color> tint;
+    in property <string> title;
+    // Shown as a pill after the title; -1 hides it.
+    in property <int> count: -1;
+    in property <string> empty;
+    in property <int> rows;
+    callback open-page();
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 14px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 12px;
+        alignment: start;
+        HorizontalLayout {
+            height: 28px;
+            spacing: Tok.space-s;
+            Image {
+                source: root.icon;
+                width: 20px;
+                colorize: root.tint;
+            }
+            Text {
+                text: root.title;
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            if root.count >= 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 21px;
+                    width: max(21px, count-text.preferred-width + 18px);
+                    border-radius: self.height / 2;
+                    background: Theme.c.bg-inset;
+                    count-text := Text { text: root.count; color: Theme.c.text-tertiary; }
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton {
+                height: 28px;
+                text: "Open";
+                clicked => { root.open-page(); }
+            }
+        }
+        if root.rows == 0: Text {
+            text: root.empty;
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        VerticalLayout { @children }
+    }
+}
+
+// One name row: 38 px with a hairline under it, like the mockup's .name-row.
+component NameRow inherits Squishy {
+    in property <bool> last;
+    height: 38px;
+    depth: 0.98;
+    border-radius: 6px;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    if !root.last: Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.c.border-subtle;
+    }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 10px;
+        @children
+    }
+}
+
+export component HomeFeeds inherits HorizontalLayout {
+    // 1 YouTube, 2 Twitch: the page the entry plays on.
+    callback open-page(int);
+    // The module switches: a list shows only while its module is on.
+    in property <bool> youtube: true;
+    in property <bool> twitch: true;
+    spacing: Tok.space-widget-gap;
+    if root.youtube: ListCard {
+        horizontal-stretch: 1;
+        icon: @image-url("icons/youtube.svg");
+        tint: Theme.c.accent-youtube;
+        title: "Latest uploads";
+        rows: YtFeed.latest.length;
+        empty: "No videos yet. Add channels on the YouTube page.";
+        open-page => { root.open-page(1); }
+        for v[i] in YtFeed.latest: NameRow {
+            last: i == YtFeed.latest.length - 1;
+            clicked => {
+                root.open-page(1);
+                YtFeed.open-latest(v.id);
+            }
+            Text {
+                text: v.title;
+                horizontal-stretch: 1;
+                color: Theme.c.text-body;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Text {
+                text: v.channel;
+                width: 120px;
+                font-size: Tok.font-small-size;
+                color: Theme.c.text-secondary;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+        }
+    }
+    if root.twitch: ListCard {
+        horizontal-stretch: 1;
+        icon: @image-url("icons/twitch.svg");
+        tint: Theme.c.accent-twitch;
+        title: "Live now";
+        count: TwFeed.live-count;
+        rows: TwFeed.live-now.length;
+        empty: TwFeed.account == 2 ? "Nobody you follow is live right now." : "Connect Twitch on the Twitch page to see who is live.";
+        open-page => { root.open-page(2); }
+        for s[i] in TwFeed.live-now: NameRow {
+            last: i == TwFeed.live-now.length - 1;
+            clicked => {
+                root.open-page(2);
+                TwFeed.open(s.id);
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.c.live-dot;
+                }
+            }
+            Text {
+                text: s.channel;
+                width: 130px;
+                color: Theme.c.text-body;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            Text {
+                text: s.title;
+                horizontal-stretch: 1;
+                font-size: Tok.font-small-size;
+                color: Theme.c.text-secondary;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            if s.viewers != "": Text {
+                text: s.viewers;
+                font-size: Tok.font-small-size;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

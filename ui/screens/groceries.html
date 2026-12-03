@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Groceries</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* Groceries page: the full list behind the home "To Buy List" widget. Same pill rows and round green checkboxes. */
+  .gr-layout { flex: 1; display: grid; grid-template-columns: 1fr 360px; gap: var(--space-widgetGap); padding-top: 22px; padding-bottom: 24px; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: var(--space-widgetGap); min-height: 0; min-width: 0; }
+  .add { display: flex; gap: var(--space-s); margin-bottom: var(--space-l); position: relative; }
+  .add .input { flex: 1; height: 40px; }
+  .add .input .ic { width: 18px; height: 18px; color: var(--text-placeholder); }
+  .suggest { position: absolute; left: 0; top: 44px; width: 420px; z-index: 4; }
+  .suggest .hint { margin-left: auto; color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .groups { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 24px; align-content: start; }
+  .grp h3 { font-size: var(--font-body-size); font-weight: 600; color: var(--text-secondary); margin: 0 0 8px 4px; display: flex; gap: 6px; align-items: center; }
+  .grp h3 .n { font-weight: 400; color: var(--text-tertiary); }
+  .grp .list { gap: 8px; }
+  .pill-row { height: 34px; }
+  .pill-row .checkbox { --cb: var(--accent-groceries); width: 20px; height: 20px; }
+  .pill-row .note { color: var(--text-tertiary); font-size: var(--font-small-size); margin-left: 4px; }
+  .checked-sec { margin-top: var(--space-l); padding-top: var(--space-l); border-top: 1px solid var(--border-subtle); }
+  .checked-sec .head { display: flex; align-items: center; gap: var(--space-s); color: var(--text-tertiary); margin-bottom: 8px; }
+  .staple { display: flex; align-items: center; gap: var(--space-m); min-height: 40px; border-top: 1px solid var(--border-subtle); }
+  .staple:first-child { border-top: 0; }
+  .staple .grow { flex: 1; }
+  .staple .every { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .trip { display: flex; justify-content: space-between; min-height: 36px; align-items: center; border-top: 1px solid var(--border-subtle); color: var(--text-secondary); font-size: var(--font-body-size); }
+  .trip:first-child { border-top: 0; }
+
+  /* Shopping mode: one column, larger targets, checked items sink */
+  .shop { flex: 1; display: flex; justify-content: center; padding-top: 22px; padding-bottom: 24px; min-height: 0; }
+  .shop .card { width: 620px; }
+  .shop .pill-row { height: 48px; font-size: var(--font-cardTitle-size); padding: 0 18px 0 12px; gap: 14px; }
+  .shop .pill-row .checkbox { width: 26px; height: 26px; }
+  .shop .pill-row .checkbox .ic { width: 18px; height: 18px; }
+  .shop .grp h3 { margin-top: 10px; }
+  .meter { height: 8px; border-radius: var(--radius-pill); background: var(--scroll-track); overflow: hidden; margin-bottom: var(--space-l); }
+  .meter i { display: block; height: 100%; background: var(--accent-groceries); }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Groceries</h1>
+<p class="sheet-note">The page behind the home "To Buy List" widget (which appears on grocery day; schedule rule: every Saturday). Items are grouped by aisle so a trip goes in one pass. Staples come back on their own interval after they are checked off. Typing suggests from past items; Enter adds. No network, no images: a few KB of text.</p>
+
+<div class="state-label">A · Grocery day: list by aisle, adding an item with suggestions open</div>
+<div class="frame" data-page="groceries" data-title="Groceries" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="toolbar" style="margin-left:var(--space-xl)"><span class="pill-tag ok">Grocery day · today</span></div>'>
+  <div class="main">
+    <div class="gr-layout">
+      <section class="card" style="flex:1">
+        <div class="card-head"><h2 class="card-title">To Buy</h2><span class="count">9 left</span>
+          <div class="toolbar" style="margin-left:auto"><div class="seg"><button class="on">By aisle</button><button>A–Z</button></div><button class="btn small" style="--btn-bg:var(--accent-groceries);--btn-fg:var(--text-onAccent)">Start shopping</button></div></div>
+        <div class="add">
+          <div class="input focus"><i data-icon="plus"></i><input value="oa"></div>
+          <div class="dropdown" style="height:40px">Dairy &amp; eggs<i data-icon="chevronDown"></i></div>
+          <div class="menu suggest">
+            <button class="hover"><i data-icon="refresh"></i>Oat milk<span class="hint">bought 6× · Dairy</span></button>
+            <button><i data-icon="refresh"></i>Oats<span class="hint">bought 3× · Pantry</span></button>
+            <hr><button><i data-icon="plus"></i>Add “oa” as new item</button>
+          </div>
+        </div>
+        <div class="groups" id="groupsA"></div>
+        <div class="checked-sec">
+          <div class="head"><span>Checked</span><span class="count">2</span><button class="btn ghost small" style="margin-left:auto">Clear checked</button></div>
+          <div class="list" style="gap:8px;display:grid;grid-template-columns:1fr 1fr;column-gap:24px">
+            <div class="pill-row done"><span class="checkbox on"><i data-icon="check"></i></span>Spinach</div>
+            <div class="pill-row done"><span class="checkbox on"><i data-icon="check"></i></span>Rice<span class="qty">2 kg</span></div>
+          </div>
+        </div>
+      </section>
+      <div class="col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Staples</h2><span class="card-sub">come back by themselves</span><button class="card-action" aria-label="Add staple"><i data-icon="plus"></i></button></div>
+          <div id="staplesA"></div>
+        </section>
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Past trips</h2></div>
+          <div class="trip"><span>Sat 7 Nov</span><span>14 items</span></div>
+          <div class="trip"><span>Sat 31 Oct</span><span>11 items</span></div>
+          <div class="trip"><span>Sat 24 Oct</span><span>16 items</span></div>
+          <div class="trip"><span>Wed 21 Oct</span><span>3 items · extra trip</span></div>
+          <div class="card-foot">Kept for 8 weeks to power suggestions, then trimmed.</div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · Shopping mode: one column, larger rows, checked items sink and fade; Done archives the trip</div>
+<div class="frame" data-page="groceries" data-title="Shopping" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="toolbar" style="margin-left:var(--space-xl)"><button class="btn ghost small"><i data-icon="chevronLeft"></i>Back to list</button></div>'>
+  <div class="main">
+    <div class="shop">
+      <section class="card">
+        <div class="card-head"><h2 class="card-title">7 of 11</h2><span class="card-sub">in the basket</span><button class="btn small" style="margin-left:auto;--btn-bg:var(--accent-groceries);--btn-fg:var(--text-onAccent)">Done shopping</button></div>
+        <div class="meter"><i style="width:64%"></i></div>
+        <div id="shopB"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">C · Empty list (not grocery day) + undo after "Clear checked"</div>
+<div class="frame" data-page="groceries" data-title="Groceries" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="toolbar" style="margin-left:var(--space-xl)"><span class="pill-tag">Next grocery day · Sat 21 Nov</span></div>'>
+  <div class="main">
+    <div class="gr-layout">
+      <section class="card" style="flex:1">
+        <div class="card-head"><h2 class="card-title">To Buy</h2></div>
+        <div class="add"><div class="input"><i data-icon="plus"></i><input placeholder="Add an item, e.g. “eggs 12”"></div></div>
+        <div class="empty" style="margin:auto">
+          <div class="art"><i data-icon="groceries"></i></div>
+          <h3>List is empty</h3>
+          <p>Add things as you run out. 3 staples will come back on Saturday: eggs, Greek yogurt, lemons.</p>
+        </div>
+        <div style="display:flex;justify-content:center"><div class="toast"><i data-icon="check"></i>Cleared 11 checked items<span class="act">Undo</span></div></div>
+      </section>
+      <div class="col"><section class="card" style="flex:1"><div class="card-head"><h2 class="card-title">Staples</h2><button class="card-action"><i data-icon="plus"></i></button></div><div id="staplesC"></div></section></div>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  const G = [
+    ['Produce', [['Lemons', '4'], ['Bananas', '6'], ['Cherry tomatoes', '', 'for the salad']]],
+    ['Dairy & eggs', [['Eggs', '12'], ['Greek yogurt', '2'], ['Oat milk', '']]],
+    ['Meat & fish', [['Chicken thighs', '1 kg']]],
+    ['Pantry', [['Olive oil', '1 L'], ['Instant miso soup', '']]]
+  ];
+  const row = ([n, q, note], done) => `<div class="pill-row${done ? ' done' : ''}"><span class="checkbox${done ? ' on' : ''}">${icon('check')}</span>${MK.esc(n)}${note ? `<span class="note">${note}</span>` : ''}${q ? `<span class="qty">${q}</span>` : ''}</div>`;
+  document.getElementById('groupsA').innerHTML = G.map(([g, items]) => `<div class="grp"><h3>${MK.esc(g)}<span class="n">${items.length}</span></h3><div class="list">${items.map(i => row(i)).join('')}</div></div>`).join('');
+
+  const shopOpen = [['Produce', [['Cherry tomatoes', '']]], ['Meat & fish', [['Chicken thighs', '1 kg']]], ['Pantry', [['Olive oil', '1 L'], ['Instant miso soup', '']]]];
+  const shopDone = [['Lemons', '4'], ['Bananas', '6'], ['Eggs', '12'], ['Greek yogurt', '2'], ['Oat milk', ''], ['Spinach', ''], ['Rice', '2 kg']];
+  document.getElementById('shopB').innerHTML = shopOpen.map(([g, items]) => `<div class="grp"><h3>${g}</h3><div class="list" style="gap:8px">${items.map(i => row(i)).join('')}</div></div>`).join('') +
+    `<div class="checked-sec"><div class="head">In the basket<span class="count">7</span></div><div class="list" style="gap:6px">${shopDone.map(i => row(i, true)).join('')}</div></div>`;
+
+  const ST = [['Eggs', 'every week', true], ['Greek yogurt', 'every week', true], ['Lemons', 'every 2 weeks', true], ['Rice', 'every month', false], ['Olive oil', 'every month', false]];
+  const stHtml = ST.map(([n, e, on]) => `<div class="staple"><span class="grow">${n}</span><span class="every">${e}</span><span class="toggle${on ? ' on' : ''}" style="--tog:var(--accent-groceries)"></span></div>`).join('');
+  document.getElementById('staplesA').innerHTML = stHtml;
+  document.getElementById('staplesC').innerHTML = stHtml;
+  document.querySelectorAll('i[data-icon]').forEach(el => { el.outerHTML = icon(el.dataset.icon, el.className); });
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+[package]
+name = "minimal-feed-focus"
+version = "0.1.0"
+edition = "2021"
+description = "Focus timer module: work/break timer with a daily streak, in its own focus_ tables"
+
+[dependencies]
+minimal-feed-core = { path = "../core", default-features = false }

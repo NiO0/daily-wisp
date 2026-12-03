@@ -1,0 +1,148 @@
+// Shared pieces: category colors and the press feel used by every small control.
+import { Theme, Tok } from "tokens.slint";
+
+// Task categories by index: 0 work, 1 lifestyle, 2 entertainment (same order as tasks::Category::ALL).
+export global Cat {
+    public pure function bg(c: int) -> color {
+        c == 0 ? Theme.c.task-work-bg : c == 1 ? Theme.c.task-lifestyle-bg : Theme.c.task-entertainment-bg
+    }
+    public pure function fg(c: int) -> color {
+        c == 0 ? Theme.c.task-work-text : c == 1 ? Theme.c.task-lifestyle-text : Theme.c.task-entertainment-text
+    }
+    // Stack layer colors: front layer, then back layers (Figma 68:56).
+    public pure function mid(c: int) -> color {
+        c == 0 ? Theme.c.task-work-stack1 : c == 1 ? Theme.c.task-lifestyle-stack1 : Theme.c.task-entertainment-stack1
+    }
+    public pure function back(c: int) -> color {
+        c == 0 ? Theme.c.task-work-stack2 : c == 1 ? Theme.c.task-lifestyle-stack2 : Theme.c.task-entertainment-stack2
+    }
+}
+
+// The week layout (Settings, Week; core `week`), in column order. Day indexes stay Monday-based (0
+// Monday .. 6 Sunday), so a row of day chips is `for d[c] in WeekLayout.days` with `d` as the day.
+export global WeekLayout {
+    // 0 Western (Monday first, Saturday and Sunday off), 1 Middle Eastern (Saturday first, Friday off).
+    in property <int> style;
+    in property <[int]> days: [0, 1, 2, 3, 4, 5, 6];
+    in property <[string]> names: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    in property <[bool]> off: [false, false, false, false, false, true, true];
+    // Settings, Week: Rust saves the choice, sets these and redraws every view.
+    callback set-style(int);
+}
+
+// Overshoot curve for releases, close to the BOUNCY spring. Small controls animate in Slint
+// (no Rust timer needed); the deck's cards use real springs from Rust.
+export global Feel {
+    out property <easing> release: cubic-bezier(0.34, 1.9, 0.5, 1);
+    out property <duration> release-time: 420ms;
+    out property <duration> press-time: 80ms;
+}
+
+// A tap target that squishes on press and bounces back on release.
+// Put the visuals inside it; `depth` is how far it shrinks (small things shrink more).
+// Slint does not transform a component's root, so the visuals live on an inner face.
+export component Squishy {
+    in property <float> depth: 0.9;
+    in property <float> hover-scale: 1;
+    in property <bool> enabled: true;
+    in property <brush> background;
+    in property <length> border-radius;
+    in property <length> border-width;
+    in property <brush> border-color;
+    out property <bool> has-hover: ta.has-hover;
+    out property <bool> pressed: ta.pressed;
+    callback clicked();
+    property <float> squish: 1;
+    states [
+        down when ta.pressed: {
+            squish: root.depth;
+            in { animate squish { duration: Feel.press-time; easing: ease-out; } }
+            out { animate squish { duration: Feel.release-time; easing: Feel.release; } }
+        }
+        hover when ta.has-hover: {
+            squish: root.hover-scale;
+            in { animate squish { duration: 260ms; easing: Feel.release; } }
+            out { animate squish { duration: 200ms; easing: ease-out; } }
+        }
+    ]
+    Rectangle {
+        background: root.background;
+        border-radius: root.border-radius;
+        border-width: root.border-width;
+        border-color: root.border-color;
+        transform-scale: root.squish;
+        @children
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A one-line text field in the style of the cards.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    callback accepted(string);
+    // Every change to the text (for suggestions while typing).
+    callback edited(string);
+    public function focus-input() { input.focus(); }
+    height: 34px;
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.c.border-focus : Theme.c.border-subtle;
+    clip: true;
+    Text {
+        x: 10px;
+        visible: input.text == "";
+        text: root.placeholder;
+        color: Theme.c.text-placeholder;
+        font-size: Tok.font-body-size;
+    }
+    input := TextInput {
+        x: 10px;
+        width: parent.width - 20px;
+        font-size: Tok.font-body-size;
+        color: Theme.c.text-primary;
+        vertical-alignment: center;
+        single-line: true;
+        accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
+    }
+}
+
+// Outlined small button with an icon ("+ Find channels", "+ Add").
+export component OutlineButton inherits Squishy {
+    in property <string> text;
+    in property <image> icon: @image-url("icons/plus.svg");
+    height: 30px;
+    width: row.preferred-width + 24px;
+    depth: 0.92;
+    border-radius: Tok.radius-button;
+    border-width: 1px;
+    border-color: Theme.c.text-section;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Image { source: root.icon; width: 16px; height: 16px; colorize: Theme.c.text-section; }
+        }
+        Text { text: root.text; color: Theme.c.text-section; font-weight: 600; vertical-alignment: center; }
+    }
+}
+
+
+// "‹  Back to feed" and the like: a quiet text button at the start of a row.
+export component BackLink inherits Squishy {
+    in property <string> text: "Back";
+    height: 30px;
+    width: label.preferred-width + 24px;
+    depth: 0.92;
+    border-radius: Tok.radius-button;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    label := Text { text: "‹  " + root.text; color: Theme.c.text-body; font-size: Tok.font-body-size; }
+}

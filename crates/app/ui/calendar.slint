@@ -1,0 +1,805 @@
+// The Calendar page (mockup ui/screens/calendar.html A, B, D): a Monday-first month grid with six rows,
+// the selected day, "Coming up" (30 days) and the add / edit dialog. Marks: blue date = deadline,
+// star = occasion, green dot = workout done, red dot = planned workout missed, grey box = today.
+// Rust: src/calendar.rs. Deadlines and occasions belong to the calendar module; workout dots and due
+// tasks come from the other modules through the core's mark sources.
+import { Theme, Tok } from "tokens.slint";
+import { Scroller } from "scroll.slint";
+import { Squishy, TextField, WeekLayout } from "common.slint";
+import { CountdownRow } from "shell.slint";
+import { Chip } from "feed.slint";
+import { AccentButton, GhostButton } from "import.slint";
+
+// One line in a cell or in the day card.
+export struct CalEntry {
+    // 0 deadline, 1 occasion, 2 task (lifestyle), 3 task (work), 4 workout done or planned, 5 workout missed,
+    // 6 national holiday
+    kind: int,
+    title: string,
+    sub: string,
+    // "09:30", "all day", "planned"
+    when: string,
+    // The calendar event behind it, or -1 (marks from other modules cannot be edited here).
+    id: int,
+}
+
+export struct CalCell {
+    day: int,
+    // YYYY-MM-DD
+    date: string,
+    // A day of the previous or next month.
+    out: bool,
+    today: bool,
+    deadline: bool,
+    // 0 none, 1 workout done (green), 2 missed (red)
+    dot: int,
+    // The first two entries; `more` counts the rest.
+    entries: [CalEntry],
+    more: int,
+}
+
+export struct UpcomingRow {
+    day: string,
+    weekday: string,
+    title: string,
+    // "today", "in 3 days"
+    until: string,
+    star: bool,
+    // A national holiday (green; it has no event to open, id -1).
+    holiday: bool,
+    id: int,
+}
+
+
+export struct AgendaDay {
+    title: string,
+    entries: [CalEntry],
+}
+
+export global Cal {
+    in property <string> month-label;
+    // Always 42 cells.
+    in property <[CalCell]> cells;
+    in property <string> selected;
+    in property <string> day-title;
+    in property <string> day-sub;
+    in property <[CalEntry]> day-entries;
+    in property <[UpcomingRow]> upcoming;
+    // The home card's "Next 14 days": deadlines, occasions and holidays due within 14 days, soonest first.
+    in property <[CountdownRow]> countdowns;
+    // No deadline or occasion yet (first use).
+    in property <bool> empty;
+    callback prev();
+    callback next();
+    callback go-today();
+    callback select(string);
+    callback shown();
+
+    // The add / edit dialog. `edit-id` is -1 for a new one.
+    in-out property <bool> editing;
+    in property <int> edit-id: -1;
+    // 0 deadline, 1 occasion
+    in-out property <int> kind;
+    in-out property <string> title;
+    in property <string> date-label;
+    in-out property <string> time;
+    // 0 never, 1 weekly, 2 monthly, 3 yearly
+    in-out property <int> repeats;
+    in-out property <string> note;
+    in property <string> error;
+    callback add(string);
+    callback edit(int);
+    callback shift-date(int);
+    callback save();
+    callback remove();
+    callback cancel();
+
+    // "Remind me": one flag per choice (at the time, 1 hour, 1 day, 1 week before).
+    in property <[bool]> remind;
+    callback toggle-remind(int);
+
+    in property <string> undo-text;
+    callback undo();
+
+    // 0 month, 1 agenda (the next 60 days, grouped by day)
+    in-out property <int> mode;
+    in property <[AgendaDay]> agenda;
+    // 0 all, 1 deadlines, 2 occasions, 3 workouts
+    in property <int> agenda-filter;
+    callback set-filter(int);
+
+    // A reminder that is due, shown over every page (src/calendar.rs arms one timer for the next).
+    in property <bool> alert;
+    in property <string> alert-title;
+    in property <string> alert-sub;
+    // More reminders waiting behind this one.
+    in property <int> alert-more;
+    callback alert-snooze();
+    callback alert-open();
+    callback alert-dismiss();
+}
+
+component Card inherits Rectangle {
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+}
+
+component IconButton inherits Squishy {
+    in property <image> icon;
+    width: 28px;
+    height: 28px;
+    depth: 0.8;
+    border-radius: 14px;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    Image { source: root.icon; width: 18px; height: 18px; colorize: Theme.c.text-primary; }
+}
+
+component LegendItem inherits HorizontalLayout {
+    in property <string> text;
+    spacing: 5px;
+    @children
+    Text { text: root.text; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; vertical-alignment: center; }
+}
+
+component LegendDot inherits VerticalLayout {
+    in property <color> fill;
+    alignment: center;
+    Rectangle { width: 8px; height: 8px; border-radius: 4px; background: root.fill; }
+}
+
+// An entry inside a month cell (mockup .ev).
+component CellEntry inherits Rectangle {
+    in property <CalEntry> e;
+    callback open(int);
+    height: 21px;
+    border-radius: 5px;
+    background: e.kind == 0 ? Theme.c.status-info-bg : e.kind == 1 ? Theme.c.accent-star : e.kind == 3 ? Theme.c.task-work-bg : e.kind == 6 ? Theme.c.status-success-bg : Theme.c.task-lifestyle-bg;
+    property <color> ink: e.kind == 0 ? Theme.c.calendar-highlight : e.kind == 1 ? Theme.c.text-on-accent : e.kind == 3 ? Theme.c.task-work-text : e.kind == 6 ? Theme.c.status-success : Theme.c.task-lifestyle-text;
+    HorizontalLayout {
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 5px;
+        if e.kind == 1: Image {
+            source: @image-url("icons/star.svg");
+            width: 12px;
+            colorize: root.ink;
+        }
+        Text {
+            text: e.title;
+            font-size: Tok.font-small-size;
+            color: root.ink;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+    }
+    if e.id >= 0: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(e.id); }
+    }
+}
+
+component DayCellView inherits Rectangle {
+    in property <CalCell> c;
+    in property <bool> selected;
+    background: c.out ? Theme.c.bg-page : touch.has-hover ? Theme.c.bg-hover.with-alpha(0.5) : Theme.c.bg-card;
+    clip: true;
+    touch := TouchArea {
+        clicked => { Cal.select(c.date); }
+        double-clicked => { Cal.add(c.date); }
+    }
+    VerticalLayout {
+        padding-top: 6px;
+        padding-left: 7px;
+        padding-right: 7px;
+        spacing: 4px;
+        alignment: start;
+        HorizontalLayout {
+            height: 26px;
+            Rectangle {
+                width: 28px;
+                border-radius: Tok.radius-day-cell;
+                background: c.today ? Theme.c.calendar-today-box : transparent;
+                Text {
+                    text: c.day;
+                    font-size: Tok.font-calendar-size;
+                    font-weight: c.deadline && !c.out ? 600 : 400;
+                    color: c.out ? Theme.c.text-dimmed : c.deadline ? Theme.c.calendar-highlight : c.today ? Theme.c.text-primary : Theme.c.text-tertiary;
+                }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if c.dot > 0: VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: c.dot == 1 ? Theme.c.dot-green : Theme.c.dot-red;
+                }
+            }
+        }
+        for e in c.entries: CellEntry {
+            e: e;
+            open(id) => { Cal.edit(id); }
+        }
+        if c.more > 0: Text {
+            text: "+\{c.more} more";
+            font-size: Tok.font-small-size;
+            color: Theme.c.text-tertiary;
+        }
+    }
+    // Selected: an inset outline over everything.
+    if root.selected: Rectangle {
+        border-width: 1.5px;
+        border-color: Theme.c.accent-calendar;
+    }
+}
+
+// Month | Agenda (mockup .seg).
+component ModeSwitch inherits VerticalLayout {
+    alignment: center;
+    Rectangle {
+        height: 30px;
+        width: seg.preferred-width;
+        border-radius: 15px;
+        background: Theme.c.bg-inset;
+        seg := HorizontalLayout {
+            padding: 3px;
+            for m[i] in ["Month", "Agenda"]: Squishy {
+                width: t.preferred-width + 24px;
+                depth: 0.94;
+                border-radius: 12px;
+                background: Cal.mode == i ? Theme.c.bg-card : self.has-hover ? Theme.c.bg-hover : transparent;
+                t := Text {
+                    text: m;
+                    font-weight: Cal.mode == i ? 600 : 400;
+                    color: Cal.mode == i ? Theme.c.text-section : Theme.c.text-secondary;
+                }
+                clicked => { Cal.mode = i; }
+            }
+        }
+    }
+}
+
+component MonthCard inherits Card {
+    // Room for the legend in the header (set by the page, since the card cannot read its own width here).
+    in property <bool> legend;
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 18px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 14px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: Tok.space-s;
+            Image {
+                source: @image-url("icons/calendar.svg");
+                width: 30px;
+                colorize: Theme.c.text-primary;
+            }
+            Text {
+                text: Cal.month-label;
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: @image-url("icons/chevron-left.svg"); clicked => { Cal.prev(); } }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    IconButton { icon: @image-url("icons/chevron-right.svg"); clicked => { Cal.next(); } }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                GhostButton { height: 28px; text: "Today"; clicked => { Cal.go-today(); } }
+            }
+            ModeSwitch { }
+            Rectangle { horizontal-stretch: 1; }
+            if root.legend: HorizontalLayout {
+                spacing: 14px;
+                LegendItem {
+                    text: "Deadline";
+                    Text { text: "16"; font-weight: 600; color: Theme.c.calendar-highlight; vertical-alignment: center; }
+                }
+                LegendItem {
+                    text: "Occasion";
+                    Image { source: @image-url("icons/star.svg"); width: 14px; colorize: Theme.c.accent-star; }
+                }
+                LegendItem { text: "Workout done"; LegendDot { fill: Theme.c.dot-green; } }
+                LegendItem { text: "Workout missed"; LegendDot { fill: Theme.c.dot-red; } }
+            }
+            VerticalLayout {
+                alignment: center;
+                AccentButton {
+                    height: 30px;
+                    text: "+ Add";
+                    accent: Theme.c.accent-calendar;
+                    clicked => { Cal.add(Cal.selected); }
+                }
+            }
+        }
+        // Placed by hand: six rows share the card's height, with 1 px lines between the cells.
+        grid := Rectangle {
+            vertical-stretch: 1;
+            border-radius: Tok.radius-inset;
+            clip: true;
+            background: Theme.c.border-subtle;
+            property <length> cw: (self.width + 1px) / 7;
+            property <length> head: 28px;
+            property <length> ch: (self.height - self.head) / 6;
+            // Days off in the calendar accent.
+            for name[i] in WeekLayout.names: Rectangle {
+                x: i * grid.cw;
+                y: 0;
+                width: grid.cw - 1px;
+                height: grid.head - 1px;
+                background: Theme.c.bg-card;
+                Text {
+                    text: name;
+                    color: WeekLayout.off[i] ? Theme.c.accent-calendar : Theme.c.text-muted;
+                    font-weight: WeekLayout.off[i] ? 600 : 400;
+                }
+            }
+            for c[i] in Cal.cells: DayCellView {
+                x: mod(i, 7) * grid.cw;
+                y: grid.head + floor(i / 7) * grid.ch;
+                width: grid.cw - 1px;
+                height: grid.ch - 1px;
+                c: c;
+                selected: c.date == Cal.selected;
+            }
+        }
+    }
+}
+
+component AgendaItem inherits Rectangle {
+    in property <CalEntry> e;
+    in property <bool> first;
+    min-height: 54px;
+    if !root.first: Rectangle {
+        y: 0;
+        height: 1px;
+        background: Theme.c.border-subtle;
+    }
+    HorizontalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 12px;
+        Rectangle {
+            width: 4px;
+            border-radius: 2px;
+            background: e.kind == 0 ? Theme.c.calendar-highlight : e.kind == 1 ? Theme.c.accent-star : e.kind == 2 ? Theme.c.task-lifestyle-bg : e.kind == 3 ? Theme.c.task-work-bg : e.kind == 4 ? Theme.c.accent-workouts : e.kind == 6 ? Theme.c.status-success : Theme.c.dot-red;
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text { text: e.title; font-weight: 600; color: Theme.c.text-section; overflow: elide; }
+            Text { text: e.sub; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; wrap: word-wrap; }
+        }
+        Text { text: e.when; font-size: Tok.font-small-size; color: Theme.c.text-secondary; }
+    }
+    if e.id >= 0: TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Cal.edit(e.id); }
+    }
+}
+
+// The next 60 days, grouped by day (mockup calendar.html C).
+component AgendaCard inherits Card {
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 12px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 30px;
+            spacing: Tok.space-s;
+            Text {
+                text: "Agenda";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            Text { text: "next 60 days"; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            ModeSwitch { }
+            Rectangle { horizontal-stretch: 1; }
+            for f[i] in ["All", "Deadlines", "Occasions", "Workouts"]: VerticalLayout {
+                alignment: center;
+                Chip {
+                    text: f;
+                    on: Cal.agenda-filter == i;
+                    clicked => { Cal.set-filter(i); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                AccentButton {
+                    height: 30px;
+                    text: "+ Add";
+                    accent: Theme.c.accent-calendar;
+                    clicked => { Cal.add(Cal.selected); }
+                }
+            }
+        }
+        Scroller {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                spacing: 14px;
+                for day in Cal.agenda: VerticalLayout {
+                    spacing: 2px;
+                    Text { text: day.title; font-weight: 600; color: Theme.c.text-secondary; }
+                    if day.entries.length == 0: Text {
+                        text: "Nothing planned";
+                        color: Theme.c.text-tertiary;
+                        height: 32px;
+                        vertical-alignment: center;
+                    }
+                    for e[i] in day.entries: AgendaItem { e: e; first: i == 0; }
+                }
+            }
+        }
+    }
+}
+
+component DayCard inherits Card {
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 12px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        HorizontalLayout {
+            height: 28px;
+            spacing: Tok.space-s;
+            Text {
+                text: Cal.day-title;
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            Text {
+                text: Cal.day-sub;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            IconButton { icon: @image-url("icons/plus.svg"); clicked => { Cal.add(Cal.selected); } }
+        }
+        if Cal.day-entries.length == 0: Text {
+            text: "Nothing planned. Double-click a day, or use +, to add a deadline or an occasion.";
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        for e[i] in Cal.day-entries: AgendaItem { e: e; first: i == 0; }
+    }
+}
+
+component UpcomingCard inherits Card {
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 12px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        alignment: start;
+        HorizontalLayout {
+            height: 28px;
+            Text {
+                text: "Coming up";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text { text: "next 30 days"; color: Theme.c.text-tertiary; vertical-alignment: center; }
+        }
+        if Cal.upcoming.length == 0: Text {
+            text: Cal.empty ? "Nothing planned yet. Birthdays and yearly dates can repeat." : "Nothing in the next 30 days.";
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        for u[i] in Cal.upcoming: Rectangle {
+            min-height: 42px;
+            if i > 0: Rectangle { y: 0; height: 1px; background: Theme.c.border-subtle; }
+            HorizontalLayout {
+                spacing: Tok.space-m;
+                VerticalLayout {
+                    width: 46px;
+                    alignment: center;
+                    Text {
+                        text: u.day;
+                        font-size: 18px;
+                        font-weight: 600;
+                        color: u.holiday ? Theme.c.status-success : u.star ? Theme.c.accent-star : Theme.c.calendar-highlight;
+                        horizontal-alignment: center;
+                    }
+                    Text { text: u.weekday; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; horizontal-alignment: center; }
+                }
+                if u.star: VerticalLayout {
+                    alignment: center;
+                    Image { source: @image-url("icons/star.svg"); width: 14px; colorize: Theme.c.accent-star; }
+                }
+                Text { text: u.title; horizontal-stretch: 1; color: Theme.c.text-body; overflow: elide; vertical-alignment: center; }
+                Text { text: u.until; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            }
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { if u.id >= 0 { Cal.edit(u.id); } }
+            }
+        }
+    }
+}
+
+// Deadline or Occasion, as two large toggles (mockup B).
+component KindButton inherits Squishy {
+    in property <bool> on;
+    in property <string> heading;
+    in property <string> text;
+    in property <bool> star;
+    height: 76px;
+    depth: 0.97;
+    border-radius: Tok.radius-card;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.on ? Theme.c.accent-calendar : Theme.c.border-control;
+    background: root.on ? Theme.c.status-info-bg : self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    HorizontalLayout {
+        padding: 12px;
+        spacing: 10px;
+        Rectangle {
+            width: 26px;
+            height: 26px;
+            border-radius: Tok.radius-day-cell;
+            background: Theme.c.bg-card;
+            if root.star: Image { source: @image-url("icons/star.svg"); width: 16px; colorize: Theme.c.accent-star; }
+            if !root.star: Text { text: "16"; font-weight: 600; font-size: Tok.font-small-size; color: Theme.c.calendar-highlight; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Text { text: root.heading; font-weight: 600; color: Theme.c.text-section; }
+            Text { text: root.text; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; wrap: word-wrap; }
+        }
+    }
+}
+
+component Label inherits Text {
+    font-size: Tok.font-small-size;
+    color: Theme.c.text-secondary;
+}
+
+component EventDialog inherits Rectangle {
+    background: Theme.c.bg-overlay;
+    // Swallows clicks so the page underneath stays put.
+    TouchArea { clicked => { Cal.cancel(); } }
+    Rectangle {
+        width: 520px;
+        height: body.preferred-height;
+        background: Theme.c.bg-card;
+        border-radius: Tok.radius-card;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000040;
+        TouchArea { }
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text {
+                text: Cal.edit-id < 0 ? "Add to calendar" : "Edit";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                KindButton {
+                    horizontal-stretch: 1;
+                    on: Cal.kind == 0;
+                    heading: "Deadline";
+                    text: "Something due. Date turns blue.";
+                    clicked => { Cal.kind = 0; }
+                }
+                KindButton {
+                    horizontal-stretch: 1;
+                    on: Cal.kind == 1;
+                    star: true;
+                    heading: "Occasion";
+                    text: "Birthday, trip, event. Star on the date.";
+                    clicked => { Cal.kind = 1; }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: "Title"; }
+                title-field := TextField {
+                    text <=> Cal.title;
+                    placeholder: Cal.kind == 0 ? "Renew residence permit" : "Dad’s birthday";
+                    accepted => { Cal.save(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Label { text: "Date"; }
+                    HorizontalLayout {
+                        height: 34px;
+                        spacing: 4px;
+                        IconButton { y: 3px; icon: @image-url("icons/chevron-left.svg"); clicked => { Cal.shift-date(-1); } }
+                        Text {
+                            text: Cal.date-label;
+                            horizontal-stretch: 1;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            color: Theme.c.text-primary;
+                        }
+                        IconButton { y: 3px; icon: @image-url("icons/chevron-right.svg"); clicked => { Cal.shift-date(1); } }
+                    }
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 6px;
+                    Label { text: "Time (optional)"; }
+                    TextField {
+                        text <=> Cal.time;
+                        placeholder: "All day";
+                        accepted => { Cal.save(); }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: "Repeats"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for r[i] in ["Never", "Every week", "Every month", "Every year"]: Chip {
+                        text: r;
+                        on: Cal.repeats == i;
+                        clicked => { Cal.repeats = i; }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: "Remind me"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for r[i] in ["At the time", "1 hour before", "1 day before", "1 week before"]: Chip {
+                        text: r;
+                        on: Cal.remind[i];
+                        clicked => { Cal.toggle-remind(i); }
+                    }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: "Note (optional)"; }
+                TextField {
+                    text <=> Cal.note;
+                    placeholder: "Documents to bring, links…";
+                    accepted => { Cal.save(); }
+                }
+            }
+            if Cal.error != "": Text { text: Cal.error; color: Theme.c.status-warning; wrap: word-wrap; }
+            HorizontalLayout {
+                spacing: Tok.space-s;
+                if Cal.edit-id >= 0: GhostButton { text: "Delete"; clicked => { Cal.remove(); } }
+                Rectangle { horizontal-stretch: 1; }
+                GhostButton { text: "Cancel"; clicked => { Cal.cancel(); } }
+                AccentButton {
+                    text: Cal.edit-id >= 0 ? "Save" : Cal.kind == 0 ? "Add deadline" : "Add occasion";
+                    accent: Theme.c.accent-calendar;
+                    clicked => { Cal.save(); }
+                }
+            }
+        }
+    }
+    init => { title-field.focus-input(); }
+}
+
+component UndoBar inherits Rectangle {
+    height: 40px;
+    width: row.preferred-width;
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-tooltip;
+    row := HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 6px;
+        spacing: Tok.space-s;
+        Text { text: Cal.undo-text; color: Theme.c.text-tooltip; vertical-alignment: center; }
+        Squishy {
+            width: 60px;
+            border-radius: Tok.radius-button;
+            background: self.has-hover ? Theme.c.bg-tooltip.brighter(40%) : transparent;
+            Text { text: "Undo"; font-weight: 600; color: Theme.c.accent-home-soft; }
+            clicked => { Cal.undo(); }
+        }
+    }
+}
+
+export component CalendarPage inherits Rectangle {
+    // The day card and "Coming up" sit beside the month when there is room, under it otherwise.
+    property <bool> two-col: root.width >= 900px;
+    HorizontalLayout {
+        padding-top: 22px;
+        padding-bottom: 24px;
+        spacing: Tok.space-widget-gap;
+        if Cal.mode == 0: MonthCard {
+            horizontal-stretch: 1;
+            legend: root.width - (root.two-col ? 360px : 0) > 1080px;
+        }
+        if Cal.mode == 1: AgendaCard { horizontal-stretch: 1; }
+        if root.two-col: VerticalLayout {
+            width: 340px;
+            spacing: Tok.space-widget-gap;
+            DayCard { }
+            UpcomingCard { vertical-stretch: 1; }
+        }
+    }
+    if Cal.undo-text != "": UndoBar {
+        x: (root.width - self.width) / 2;
+        y: root.height - self.height - 36px;
+    }
+    if Cal.editing: EventDialog {
+        x: -Tok.space-page-left;
+        width: root.width + Tok.space-page-left + Tok.space-page-right;
+        height: root.height;
+    }
+}
+
+
+// A due reminder (mockup calendar.html C), over every page while the app is open.
+export component ReminderCard inherits Rectangle {
+    width: 340px;
+    height: body.preferred-height;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-y: 8px;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000033;
+    TouchArea { }
+    body := HorizontalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: start;
+            Image { source: @image-url("icons/calendar.svg"); width: 22px; colorize: Theme.c.calendar-highlight; }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text { text: Cal.alert-title; font-weight: 600; color: Theme.c.text-section; wrap: word-wrap; }
+            Text {
+                text: Cal.alert-more > 0 ? "\{Cal.alert-sub} · \{Cal.alert-more} more waiting" : Cal.alert-sub;
+                color: Theme.c.text-secondary;
+                wrap: word-wrap;
+            }
+            Rectangle { height: 8px; }
+            HorizontalLayout {
+                spacing: 6px;
+                GhostButton { height: 30px; text: "Snooze 1 h"; clicked => { Cal.alert-snooze(); } }
+                GhostButton { height: 30px; text: "Open"; clicked => { Cal.alert-open(); } }
+                Rectangle { horizontal-stretch: 1; }
+                GhostButton { height: 30px; text: "Dismiss"; clicked => { Cal.alert-dismiss(); } }
+            }
+        }
+    }
+}

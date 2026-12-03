@@ -1,0 +1,25 @@
+[package]
+name = "minimal-feed-core"
+version = "0.1.0"
+edition = "2021"
+description = "UI-agnostic core for the Minimal Feed app: item model, SQLite/FTS5 store, source adapters"
+
+[dependencies]
+rusqlite = { version = "0.32.1", features = ["bundled"] }
+quick-xml = "0.37.1"
+time = { version = "0.3.36", features = ["parsing"] }
+thiserror = "2.0.3"
+ureq = { version = "3.5.2", optional = true }
+serde_json = "1.0.151"
+# Takeout ZIPs: read-only deflate (flate2's default pure-Rust backend), no zopfli compressor.
+flate2 = "1.1.11"
+zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
+
+[features]
+default = ["http"]
+# Real network client. Off = core builds with only the Fetcher trait (tests, other clients).
+http = ["dep:ureq"]
+
+[[example]]
+name = "poll"
+required-features = ["http"]

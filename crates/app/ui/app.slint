@@ -1,0 +1,404 @@
+// Main window: sidebar + page. Home, the YouTube and Twitch feeds, Workouts and Settings exist so far; the other sidebar entries show a placeholder.
+// While a video is open, its page starts with the player (player.slint) and other pages show the mini player.
+import { Theme, Tok } from "tokens.slint";
+import { Squishy, WeekLayout } from "common.slint";
+import { CardData, CardMotion, AddCardData, TaskDeck } from "deck.slint";
+import { Sidebar, CalendarCard, CountdownCard, Companion, DayCell, CountdownRow } from "shell.slint";
+import { YtFeed, Thumbs, FeedCardData, FeedRow, ChannelRowData, YouTubeFeedPage } from "feed.slint";
+import { YtAdd } from "add_channel.slint";
+import { TwFeed, TwRow, ChannelResultData, TwitchFeedPage } from "twitch.slint";
+import { AppSettings, DataSettings, Modules, ModuleRow, SettingsPage } from "settings.slint";
+import { Onboarding, OnboardingPage } from "onboarding.slint";
+import { YtImport, ImportRow, ImportDialog } from "import.slint";
+import { Player, PlayerPane, MiniPlayer } from "player.slint";
+import { Workouts, ExerciseData, WeekDay, ProposalData, ChangeData, ProgressRow, WorkoutsPage, WorkoutsWidget } from "workouts.slint";
+import { Groceries, GroceryRow, SuggestionData, StapleData, TripData, GroceriesPage, GroceriesWidget } from "groceries.slint";
+import { FocusTimer, FocusWidget } from "focus.slint";
+import { HomeFeeds } from "home_feeds.slint";
+import { Cal, CalEntry, CalCell, UpcomingRow, AgendaDay, CalendarPage, ReminderCard } from "calendar.slint";
+import { Holidays } from "holidays.slint";
+import { Diary, DiaryEntry, ShelfData, ChapterData, NoteData, CoverHit, DiaryPage } from "diary.slint";
+import { Music, MusicItem, MusicPage, MusicPill } from "music.slint";
+import { PlayerSetup } from "player_setup.slint";
+
+export { CardData, CardMotion, AddCardData, DayCell, Theme, YtFeed, Thumbs, FeedCardData, FeedRow, ChannelRowData, TwFeed, TwRow, ChannelResultData, YtAdd, AppSettings, YtImport, ImportRow, Player, Workouts, ExerciseData, WeekDay, ProposalData, ChangeData, ProgressRow, Groceries, GroceryRow, SuggestionData, StapleData, TripData, FocusTimer, Cal, CalEntry, CalCell, UpcomingRow, AgendaDay, Modules, ModuleRow, DataSettings, WeekLayout, Onboarding, Diary, DiaryEntry, ShelfData, ChapterData, NoteData, CoverHit, PlayerSetup, Music, MusicItem, Holidays, CountdownRow }
+
+component CardHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <int> count;
+    in property <float> count-scale: 1;
+    callback add();
+    spacing: Tok.space-s;
+    height: 28px;
+    Text {
+        text: root.title;
+        font-size: Tok.font-section-size;
+        color: Theme.c.text-section;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 21px;
+            width: max(21px, count-text.preferred-width + 18px);
+            border-radius: self.height / 2;
+            background: Theme.c.bg-inset;
+            transform-scale: root.count-scale;
+            count-text := Text {
+                text: root.count;
+                font-size: Tok.font-body-size;
+                color: Theme.c.text-tertiary;
+            }
+        }
+    }
+    Rectangle { horizontal-stretch: 1; }
+    Squishy {
+        width: 28px;
+        height: 28px;
+        depth: 0.8;
+        border-radius: 14px;
+        background: self.has-hover ? Theme.c.bg-hover : transparent;
+        Image {
+            source: @image-url("icons/plus.svg");
+            width: 16px;
+            height: 16px;
+            colorize: Theme.c.text-section;
+        }
+        clicked => { root.add(); }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "Minimal Feed";
+    preferred-width: 1440px;
+    preferred-height: 1024px;
+    min-width: Tok.size-min-window-width;
+    min-height: Tok.size-min-window-height;
+    default-font-family: "Segoe UI";
+    default-font-size: Tok.font-body-size;
+    background: Theme.c.bg-sidebar;
+
+    // Tasks deck (driven by src/deck_view.rs)
+    in property <[CardData]> cards;
+    in property <[CardMotion]> card-motion;
+    in property <AddCardData> add-card;
+    in property <int> task-count;
+    in property <float> count-scale: 1;
+    in-out property <string> new-title <=> deck.new-title;
+    in-out property <string> new-body <=> deck.new-body;
+    in-out property <int> new-priority <=> deck.new-priority;
+    in-out property <int> new-category <=> deck.new-category;
+    in property <float> deck-scroll-fraction;
+    in property <float> deck-view-fraction: 1;
+    out property <length> deck-viewport-width: deck.viewport-width;
+    callback deck-drag(float);
+    callback deck-resized();
+    changed deck-viewport-width => { root.deck-resized(); }
+    callback toggle-task(int);
+    callback card-hover(int, bool);
+    callback card-press(int, bool);
+    callback add-open();
+    callback add-commit();
+    callback add-discard();
+    callback add-hover(bool);
+    callback add-press(bool);
+    callback add-category-picked();
+    // Frame clock for the deck's springs: ticks once per rendered frame while `animating`, costs nothing otherwise.
+    in property <bool> animating;
+    callback animation-frame();
+    property <duration> clock: animating ? animation-tick() : 0ms;
+    changed clock => { root.animation-frame(); }
+
+    // Calendar (src/calendar.rs)
+    in property <string> month-label;
+    in property <[DayCell]> days;
+    callback month-prev();
+    callback month-next();
+
+    // 0 home, 1 YouTube, 2 Twitch, 3 workouts, 4 groceries, 5 calendar, 6 diary, 7 music, 9 settings. Rust sets it once for `--page`.
+    in-out property <int> page: 0;
+    // Home breakpoints on the page's own width (Figma "Home · busy day" at 1440 and 1920): the calendar card
+    // sits right of the tasks from about 1300 px of window; from about 1680 px the focus timer moves up beside
+    // the tasks and the companion stands under the calendar.
+    property <length> home-w: content.width - Tok.space-page-left - Tok.space-page-right;
+    property <length> main-max: 859px;
+    property <length> side-w: 240px;
+    property <bool> wide: Modules.calendar && root.home-w >= 1120px;
+    property <bool> extra-wide: root.wide && root.home-w >= root.main-max + side-w + 347px + 2 * Tok.space-widget-gap;
+    property <bool> focus-side: root.focus-widget && root.extra-wide;
+    // Home day modules active today (handover 15 composition).
+    property <bool> workout-widget: Modules.workouts && Workouts.today.length > 0;
+    property <bool> grocery-widget: Modules.groceries && Groceries.is-today;
+    property <bool> focus-widget: Modules.focus && FocusTimer.today;
+    // The page belongs to a module that is turned off.
+    property <bool> page-off: (root.page == 1 && !Modules.youtube) || (root.page == 2 && !Modules.twitch) || (root.page == 3 && !Modules.workouts) || (root.page == 4 && !Modules.groceries) || (root.page == 5 && !Modules.calendar) || (root.page == 6 && !Modules.diary) || (root.page == 7 && !Modules.music);
+    // The row under the tasks puts the workout and the grocery list first; on a day with neither, the
+    // feed lists. The focus timer is last: a fixed-width tile at the end, and only while the others keep
+    // their room (user's rule: never the timer alone across the row). Beside the tasks it has its own place.
+    property <length> main-w: root.wide ? min(root.main-max, root.home-w - 347px - Tok.space-widget-gap) : root.home-w;
+    property <int> others: (root.workout-widget ? 1 : 0) + (root.grocery-widget ? 1 : 0);
+    property <bool> feeds-row: root.others == 0 && (Modules.youtube || Modules.twitch);
+    property <length> others-min: root.others > 0 ? root.others * 340px : root.feeds-row ? 460px : 0;
+    property <bool> focus-row: root.focus-widget && !root.focus-side
+        && root.main-w - root.side-w - Tok.space-widget-gap >= root.others-min;
+    // Widgets in the row under the tasks.
+    property <int> row-widgets: root.others + (root.focus-row ? 1 : 0);
+    property <string> page-title: root.page == 0 ? "Daily Feed" : root.page == 1 ? "YouTube Feed" : root.page == 2 ? (TwFeed.finding ? "Find Twitch channels" : "Twitch Feed") : root.page == 3 ? "Workouts" : root.page == 4 ? "Groceries" : root.page == 5 ? "Calendar" : root.page == 6 ? "Diary" : root.page == 7 ? "Music" : "Settings";
+    // Exactly one of these holds while a video is open, so exactly one VideoSlot exists.
+    property <bool> player-here: Player.state != 0 && root.page == Player.page && !Player.mini;
+    changed page => {
+        Player.page-changed(self.page);
+        FocusTimer.shown(self.page == 0);
+        if self.page == 0 || self.page == 5 { Cal.shown(); }
+        if self.page == 2 { TwFeed.shown(); }
+    }
+    property <bool> player-docked: Player.state != 0 && (root.page != Player.page || Player.mini);
+    // Music pauses when a video starts, and stops when its module is switched off.
+    property <bool> video-on: Player.state == 1 || Player.state == 2;
+    changed video-on => { if self.video-on { Music.video-started(); } }
+    property <bool> music-on: Modules.music;
+    changed music-on => { if !self.music-on { Music.stop(); } }
+    property <bool> music-pill: Modules.music && Music.state != 0 && root.page != 7;
+
+    // Called by Rust once the add card is open (its fields are disabled until then).
+    public function focus-new-task() { deck.focus-title(); }
+
+    // Focused at start so the window-wide shortcuts (Esc, Ctrl + / - / 0) work before anything is clicked.
+    init => { keys.focus(); }
+    keys := FocusScope {
+        // Esc discards a new task that has not been added yet, wherever focus is.
+        capture-key-pressed(e) => {
+            if e.text == Key.Escape && root.add-card.open {
+                root.add-discard();
+                return accept;
+            }
+            if e.modifiers.control && (e.text == "=" || e.text == "+") { AppSettings.step-ui-scale(1); return accept; }
+            if e.modifiers.control && e.text == "-" { AppSettings.step-ui-scale(-1); return accept; }
+            if e.modifiers.control && e.text == "0" { AppSettings.step-ui-scale(0); return accept; }
+            reject
+        }
+
+        HorizontalLayout {
+            Sidebar {
+                page <=> root.page;
+                shown: [true, Modules.youtube, Modules.twitch, Modules.workouts, Modules.groceries, Modules.calendar, Modules.diary, Modules.music];
+            }
+            content := Rectangle {
+                background: Theme.c.bg-page;
+                border-radius: Tok.radius-window;
+                // Placed by hand: the video's height depends on the page height, which a layout would feed back
+                // into the window's minimum height.
+                // Leaves room for about one row of cards under the video.
+                property <length> video-h: min(self.width * 9 / 16, max(240px, self.height - Tok.size-title-bar - 260px));
+                property <length> pane-h: root.player-here ? Tok.size-title-bar + self.video-h : 0;
+                if root.player-here: PlayerPane {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.pane-h;
+                    video-height: parent.video-h;
+                }
+                Rectangle {
+                    x: 0;
+                    y: parent.pane-h;
+                    width: parent.width;
+                    height: parent.height - parent.pane-h;
+                    VerticalLayout {
+                        padding-left: Tok.space-page-left;
+                        padding-right: Tok.space-page-right;
+                        // A gap between the video and the cards under it.
+                        padding-top: root.player-here ? 20px : 0;
+                        if !root.player-here: HorizontalLayout {
+                            height: Tok.size-title-bar;
+                            Text {
+                                text: root.page-title;
+                                font-size: Tok.font-page-title-size;
+                                color: Theme.c.text-page-title;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        // Placed by hand rather than in a layout: whether the calendar fits depends on the window
+                        // width, and a layout would feed that back into the window's minimum width.
+                        Rectangle {
+                            Rectangle {
+                                visible: root.page == 0;
+                                VerticalLayout {
+                                    x: 0;
+                                    y: 23px;
+                                    width: root.wide ? min(root.main-max, parent.width - 347px - Tok.space-widget-gap) : parent.width;
+                                    height: parent.height - 47px;
+                                    alignment: start;
+                                    spacing: Tok.space-widget-gap;
+                                    Rectangle {
+                                        height: 399px;
+                                        background: Theme.c.bg-card;
+                                        border-width: 1px;
+                                        border-color: Theme.c.border-card;
+                                        border-radius: Tok.radius-card;
+                                        drop-shadow-offset-x: Theme.c.shadow-card.x;
+                                        drop-shadow-offset-y: Theme.c.shadow-card.y;
+                                        drop-shadow-blur: Theme.c.shadow-card.blur;
+                                        drop-shadow-color: Theme.c.shadow-card.color;
+                                        VerticalLayout {
+                                            padding-top: 22px;
+                                            padding-bottom: 21px;
+                                            padding-left: 19px;
+                                            padding-right: 19px;
+                                            spacing: 0;
+                                            CardHead {
+                                                title: "Today’s Tasks";
+                                                count: root.task-count;
+                                                count-scale: root.count-scale;
+                                                add => { root.add-open(); }
+                                            }
+                                            Rectangle { height: 12px; }
+                                            deck := TaskDeck {
+                                                cards: root.cards;
+                                                motion: root.card-motion;
+                                                scroll-fraction: root.deck-scroll-fraction;
+                                                view-fraction: root.deck-view-fraction;
+                                                drag(f) => { root.deck-drag(f); }
+                                                add: root.add-card;
+                                                toggle(id) => { root.toggle-task(id); }
+                                                hover(id, h) => { root.card-hover(id, h); }
+                                                press(id, p) => { root.card-press(id, p); }
+                                                add-open => { root.add-open(); }
+                                                add-commit => { root.add-commit(); }
+                                                add-hover(h) => { root.add-hover(h); }
+                                                add-press(p) => { root.add-press(p); }
+                                                add-category-picked => { root.add-category-picked(); }
+                                            }
+                                            Rectangle { vertical-stretch: 1; }
+                                        }
+                                    }
+                                    // Day modules (handover 15): each shows only while its rule is active today,
+                                    // sharing the row; the timer keeps its own width at the end (see focus-row).
+                                    if root.row-widgets > 0 || root.feeds-row: HorizontalLayout {
+                                        spacing: Tok.space-widget-gap;
+                                        // Start only for a timer with nothing else to show, so it keeps its width at the left.
+                                        alignment: root.others == 0 && !root.feeds-row ? LayoutAlignment.start : LayoutAlignment.stretch;
+                                        if root.workout-widget: WorkoutsWidget {
+                                            horizontal-stretch: 1;
+                                            compact: root.row-widgets >= 3;
+                                        }
+                                        if root.grocery-widget: GroceriesWidget {
+                                            horizontal-stretch: 1;
+                                            compact: root.row-widgets >= 3;
+                                        }
+                                        // No workout or groceries today: the name-only feed lists (mockup home.html D).
+                                        if root.feeds-row: HomeFeeds {
+                                            horizontal-stretch: 1;
+                                            youtube: Modules.youtube;
+                                            twitch: Modules.twitch;
+                                            open-page(p) => { root.page = p; }
+                                        }
+                                        if root.focus-row: FocusWidget {
+                                            width: root.side-w;
+                                            height: 399px;
+                                        }
+                                    }
+                                }
+                                if root.focus-side: FocusWidget {
+                                    x: min(root.main-max, parent.width) + Tok.space-widget-gap;
+                                    y: 23px;
+                                    width: root.side-w;
+                                    height: 399px;
+                                }
+                                // As tall as the tasks card (399 px), so the countdowns line up with the row under it.
+                                cal-card := CalendarCard {
+                                    visible: root.wide;
+                                    x: parent.width - self.width;
+                                    y: 23px;
+                                    label: root.month-label;
+                                    days: root.days;
+                                    week-names: WeekLayout.names;
+                                    week-off: WeekLayout.off;
+                                    prev => { root.month-prev(); }
+                                    next => { root.month-next(); }
+                                    open-day(date) => {
+                                        Cal.select(date);
+                                        root.page = 5;
+                                    }
+                                }
+                                countdown-card := CountdownCard {
+                                    visible: root.wide && Cal.countdowns.length > 0;
+                                    x: cal-card.x;
+                                    y: cal-card.y + cal-card.height + Tok.space-widget-gap;
+                                    height: self.visible ? self.preferred-height : 0;
+                                    countdowns: Cal.countdowns;
+                                    open-day(date) => {
+                                        Cal.select(date);
+                                        root.page = 5;
+                                    }
+                                }
+                                // Only while it fits under the calendar (and its countdowns).
+                                property <length> side-bottom: countdown-card.visible ? countdown-card.y + countdown-card.height : cal-card.y + cal-card.height;
+                                if root.extra-wide && Theme.has-companion && self.side-bottom + 68px + 361px <= parent.height: Companion {
+                                    x: cal-card.x + 65px;
+                                    y: parent.side-bottom + 68px;
+                                }
+                            }
+
+                            // Kept alive while hidden, like home, so the grid keeps its scroll position.
+                            YouTubeFeedPage {
+                                visible: root.page == 1 && Modules.youtube;
+                                compact: root.player-here;
+                            }
+                            TwitchFeedPage {
+                                visible: root.page == 2 && Modules.twitch;
+                                compact: root.player-here;
+                            }
+
+                            if root.page == 3 && Modules.workouts: WorkoutsPage { }
+                            if root.page == 4 && Modules.groceries: GroceriesPage { }
+                            if root.page == 5 && Modules.calendar: CalendarPage { }
+                            if root.page == 6 && Modules.diary: DiaryPage { }
+                            if root.page == 7 && Modules.music: MusicPage { }
+                            if root.page == 9: SettingsPage { }
+
+                            // Other pages are not built yet. The home page stays alive (hidden) so its deck keeps its state.
+                            if root.page-off || (root.page != 0 && root.page != 1 && root.page != 2 && root.page != 3 && root.page != 4 && root.page != 5 && root.page != 6 && root.page != 7 && root.page != 9): Rectangle {
+                                Text {
+                                    text: root.page-off ? "This module is off. Turn it on in Settings." : "This page isn’t built yet.";
+                                    horizontal-alignment: center;
+                                    color: Theme.c.text-tertiary;
+                                }
+                            }
+                        }
+                    }
+                }
+                // Bottom right (mockup calendar.html C), above the mini player when one is docked there.
+                if Cal.alert && Modules.calendar: ReminderCard {
+                    x: parent.width - self.width - Tok.space-xl;
+                    y: parent.height - self.height - Tok.space-xl - (root.player-docked ? 242px + Tok.space-m : 0) - (root.music-pill ? 60px + Tok.space-m : 0);
+                }
+                if root.music-pill: MusicPill {
+                    x: parent.width - self.width - Tok.space-xl;
+                    y: parent.height - self.height - Tok.space-xl - (root.player-docked ? 242px + Tok.space-m : 0);
+                    open => { root.page = 7; }
+                }
+                if root.player-docked: MiniPlayer {
+                    x: parent.width - self.width - Tok.space-xl;
+                    y: parent.height - self.height - Tok.space-xl;
+                    open-player => {
+                        root.page = Player.page;
+                        Player.mini = false;
+                        Player.expanded();
+                    }
+                }
+            }
+        }
+    }
+
+    // First run (onboarding.html): over the whole window, sidebar included.
+    if Onboarding.open: OnboardingPage {
+        width: root.width;
+        height: root.height;
+    }
+    // Over everything, sidebar included: the import preview is modal.
+    if YtImport.open: ImportDialog {
+        width: root.width;
+        height: root.height;
+    }
+}

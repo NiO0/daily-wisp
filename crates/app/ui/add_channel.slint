@@ -1,0 +1,48 @@
+// "Add channel" for YouTube: paste a channel link, @handle or video link and the app follows that channel.
+// Shown under the feed's toolbar and on the first-run page. Rust: src/feed_view.rs looks it up with yt-dlp.
+import { Theme, Tok } from "tokens.slint";
+import { TextField } from "common.slint";
+import { AccentButton, GhostButton } from "import.slint";
+
+export global YtAdd {
+    // The bar under the toolbar is open.
+    in-out property <bool> open;
+    in-out property <string> text;
+    // A lookup is running.
+    in property <bool> busy;
+    // "Added Kurzgesagt.", or what went wrong.
+    in property <string> status;
+    in property <bool> error;
+    callback submit(string);
+    // Not a UI action: the lookup thread reports back through it.
+    callback done();
+}
+
+export component AddChannelBar inherits VerticalLayout {
+    // In the toolbar's bar: a Close button.
+    in property <bool> closable;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: Tok.space-s;
+        TextField {
+            horizontal-stretch: 1;
+            text <=> YtAdd.text;
+            placeholder: "Channel link, @handle, or a link to one of its videos";
+            accepted(t) => { YtAdd.submit(t); }
+        }
+        AccentButton {
+            text: YtAdd.busy ? "Looking up…" : "Add";
+            enabled: !YtAdd.busy && YtAdd.text != "";
+            clicked => { YtAdd.submit(YtAdd.text); }
+        }
+        if root.closable: GhostButton {
+            text: "Close";
+            clicked => { YtAdd.open = false; }
+        }
+    }
+    if YtAdd.status != "": Text {
+        text: YtAdd.status;
+        wrap: word-wrap;
+        color: YtAdd.error ? Theme.c.status-error : Theme.c.text-secondary;
+    }
+}

@@ -1,0 +1,364 @@
+// Window chrome shared by every page: sidebar, month calendar, the home calendar card and the companion.
+import { Theme, Tok } from "tokens.slint";
+import { Feel, Squishy } from "common.slint";
+
+component NavButton inherits Squishy {
+    in property <image> icon;
+    in property <bool> active;
+    in property <color> accent;
+    in property <length> size: Tok.size-nav-button;
+    in property <length> icon-size: 24px;
+    in property <bool> round: true;
+    // Figma "Navigation" states (frames 68:2 selected, 68:11 idle, 68:18 hover, 68:25 pressed): the bottom
+    // edge works like a key. Idle 2.5 px dark, selected 2.5 px accent, hover rises to 5 px accent on a
+    // white face, pressed sinks to 1.5 px in a darker accent. The edge does the motion, so no scale squish.
+    property <bool> down: root.pressed;
+    property <bool> hot: root.has-hover;
+    property <color> deep: accent.darker(0.45);
+    property <color> tint: down ? deep : (active || hot) ? accent : Theme.c.nav-inactive;
+    property <length> edge: down ? 1.5px : hot ? 5px : Tok.size-nav-arc;
+    width: size;
+    height: size;
+    depth: 1;
+    hover-scale: 1;
+    animate edge { duration: down ? Feel.press-time : Feel.release-time; easing: down ? ease-out : Feel.release; }
+    // The edge: a same-size face shifted up by the edge width, clipped to the circle.
+    Rectangle {
+        border-radius: root.size / 2;
+        clip: true;
+        background: round ? tint : transparent;
+        animate background { duration: Tok.motion-fast; }
+        Rectangle {
+            y: round ? -root.edge : 0;
+            border-radius: root.size / 2;
+            background: (hot || down) ? Theme.c.bg-card : (round || active) ? Theme.c.bg-nav-button : transparent;
+            animate background { duration: Tok.motion-fast; }
+        }
+    }
+    Image {
+        source: icon;
+        width: icon-size;
+        height: icon-size;
+        colorize: tint;
+        animate colorize { duration: Tok.motion-fast; }
+    }
+}
+
+// Figma "Sidebar" (78:4, updated 20 Nov 2026): page buttons from the top, settings at the bottom, both
+// 33 px from the edge; no avatar.
+export component Sidebar inherits Rectangle {
+    in-out property <int> page: 0;
+    // Which page buttons show (home, YouTube, Twitch, workouts, groceries, calendar, diary, music): the module switches.
+    in property <[bool]> shown: [true, true, true, true, true, true, true, true];
+    width: Tok.size-sidebar;
+    background: Theme.c.bg-sidebar;
+    VerticalLayout {
+        padding-top: 33px;
+        padding-bottom: 33px;
+        alignment: space-between;
+        VerticalLayout {
+            alignment: start;
+            // Each shown button brings its own gap, so a hidden one leaves no hole.
+            // Listed in display order; `page` is the page index (and the index into `shown`).
+            for item[i] in [
+                { page: 0, icon: @image-url("icons/home.svg"), accent: Theme.c.accent-home },
+                { page: 1, icon: @image-url("icons/youtube.svg"), accent: Theme.c.accent-youtube },
+                { page: 2, icon: @image-url("icons/twitch.svg"), accent: Theme.c.accent-twitch },
+                { page: 7, icon: @image-url("icons/music.svg"), accent: Theme.c.accent-music },
+                { page: 3, icon: @image-url("icons/workouts.svg"), accent: Theme.c.accent-workouts },
+                { page: 4, icon: @image-url("icons/groceries.svg"), accent: Theme.c.accent-groceries },
+                { page: 5, icon: @image-url("icons/calendar.svg"), accent: Theme.c.accent-calendar },
+                { page: 6, icon: @image-url("icons/diary.svg"), accent: Theme.c.accent-diary },
+            ]: VerticalLayout {
+                if root.shown[item.page]: HorizontalLayout {
+                    alignment: center;
+                    padding-top: i == 0 ? 0 : Tok.size-nav-pitch - Tok.size-nav-button;
+                    NavButton {
+                        icon: item.icon;
+                        accent: item.accent;
+                        active: root.page == item.page;
+                        clicked => { root.page = item.page; }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            NavButton {
+                icon: @image-url("icons/gear.svg");
+                accent: Theme.c.accent-settings;
+                active: root.page == 9;
+                size: Tok.size-settings-button;
+                // Slightly smaller than Figma's 60 / 30 (user's request, 20 Nov 2026).
+                icon-size: 26px;
+                round: false;
+                clicked => { root.page = 9; }
+            }
+        }
+    }
+}
+
+export struct DayCell {
+    day: int,
+    blank: bool,
+    today: bool,
+    // YYYY-MM-DD, for opening the Calendar page on that day.
+    date: string,
+    // The calendar's marks (calendar.slint): blue date, star, workout dot (1 done, 2 missed).
+    deadline: bool,
+    star: bool,
+    dot: int,
+    // A national holiday: the date turns green (a deadline's blue wins).
+    holiday: bool,
+}
+
+// One line of the home card's "Next 14 days" (Cal.countdowns).
+export struct CountdownRow {
+    // 0 deadline, 1 occasion, 2 national holiday
+    kind: int,
+    title: string,
+    // "Deadline · Thu 26 Nov"
+    sub: string,
+    // Whole days left; 0 is today.
+    days: int,
+    // YYYY-MM-DD, for opening the Calendar page on it.
+    date: string,
+}
+
+export component MonthCalendar inherits Rectangle {
+    in property <string> label;
+    in property <[DayCell]> days;
+    // Day names in column order (WeekLayout.names) and which are days off.
+    in property <[string]> week-names: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    in property <[bool]> week-off;
+    in-out property <int> selected: -1;
+    callback prev();
+    callback next();
+    // A day was clicked: the shell opens the Calendar page on it.
+    callback open-day(string);
+    property <length> cell-w: self.width / 7;
+    // Under the month name, the day names row, and each week (the home card tightens them to fit 399 px).
+    in property <length> head-gap: 42px;
+    in property <length> names-h: 45px;
+    in property <length> row-h: 48px;
+    width: 313px;
+    VerticalLayout {
+        spacing: 0;
+        HorizontalLayout {
+            height: 37px;
+            spacing: 11px;
+            Image {
+                source: @image-url("icons/calendar.svg");
+                width: 37px;
+                height: 37px;
+                colorize: Theme.c.text-primary;
+            }
+            Text {
+                text: root.label;
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            HorizontalLayout {
+                spacing: 18px;
+                alignment: center;
+                for icon[i] in [@image-url("icons/chevron-left.svg"), @image-url("icons/chevron-right.svg")]: VerticalLayout {
+                    alignment: center;
+                    Squishy {
+                        width: 26px;
+                        height: 26px;
+                        depth: 0.8;
+                        border-radius: 13px;
+                        background: self.has-hover ? Theme.c.bg-hover : transparent;
+                        Image { source: icon; width: 20px; height: 20px; colorize: Theme.c.text-primary; }
+                        clicked => {
+                            root.selected = -1;
+                            if i == 0 { root.prev(); } else { root.next(); }
+                        }
+                    }
+                }
+            }
+        }
+        Rectangle { height: root.head-gap; }
+        HorizontalLayout {
+            height: root.names-h;
+            for d[i] in root.week-names: Text {
+                width: root.cell-w;
+                text: d;
+                horizontal-alignment: center;
+                font-size: Tok.font-body-size;
+                font-weight: root.week-off[i] ? 600 : 400;
+                color: root.week-off[i] ? Theme.c.accent-calendar : Theme.c.text-muted;
+            }
+        }
+        Rectangle {
+            height: ceil(root.days.length / 7) * root.row-h;
+            for cell[i] in root.days: Squishy {
+                x: mod(i, 7) * root.cell-w + (root.cell-w - self.width) / 2;
+                y: floor(i / 7) * root.row-h;
+                width: Tok.size-day-cell + 4px;
+                height: 28px;
+                visible: !cell.blank;
+                enabled: !cell.blank;
+                depth: 0.8;
+                border-radius: Tok.radius-day-cell;
+                background: cell.today ? Theme.c.calendar-today-box : self.has-hover ? Theme.c.bg-hover : transparent;
+                border-width: root.selected == i ? 1.5px : 0;
+                border-color: Theme.c.accent-calendar;
+                Text {
+                    text: cell.day;
+                    font-size: Tok.font-calendar-size;
+                    font-weight: cell.deadline || cell.holiday ? 600 : 400;
+                    color: cell.deadline ? Theme.c.calendar-highlight : cell.holiday ? Theme.c.status-success : cell.today ? Theme.c.text-primary : Theme.c.text-tertiary;
+                }
+                if cell.star: Image {
+                    x: parent.width - 6px;
+                    y: -5px;
+                    width: 11px;
+                    source: @image-url("icons/star.svg");
+                    colorize: Theme.c.accent-star;
+                }
+                if cell.dot > 0: Rectangle {
+                    y: parent.height + 3px;
+                    width: 5px;
+                    height: 5px;
+                    border-radius: 2.5px;
+                    background: cell.dot == 1 ? Theme.c.dot-green : Theme.c.dot-red;
+                }
+                clicked => {
+                    root.selected = i;
+                    root.open-day(cell.date);
+                }
+            }
+        }
+    }
+}
+
+// One countdown: a colored bar for the kind, the title and its date, then the days left in large type.
+component CountdownLine inherits Squishy {
+    in property <CountdownRow> item;
+    property <color> accent: root.item.kind == 0 ? Theme.c.calendar-highlight : root.item.kind == 1 ? Theme.c.accent-star : Theme.c.status-success;
+    height: 46px;
+    depth: 0.97;
+    border-radius: Tok.radius-inset;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 8px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle { width: 4px; height: 30px; border-radius: 2px; background: root.accent; }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 1px;
+            Text { text: root.item.title; color: Theme.c.text-section; overflow: elide; }
+            Text { text: root.item.sub; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; overflow: elide; }
+        }
+        if root.item.days == 0: Text {
+            text: "Today";
+            font-weight: 600;
+            color: root.accent;
+            vertical-alignment: center;
+        }
+        if root.item.days > 0: HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: root.item.days;
+                font-size: Tok.font-section-size;
+                font-weight: 600;
+                color: root.accent;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.item.days == 1 ? "day" : "days";
+                font-size: Tok.font-small-size;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// "Next 14 days" in a card of its own under the home calendar, level with the row under the tasks.
+export component CountdownCard inherits Rectangle {
+    // Deadlines, occasions and holidays within 14 days, soonest first.
+    in property <[CountdownRow]> countdowns;
+    callback open-day(string);
+    width: 347px;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    VerticalLayout {
+        padding: 17px;
+        padding-top: 12px;
+        spacing: 4px;
+        Text {
+            text: "Next 14 days";
+            font-weight: 600;
+            color: Theme.c.text-secondary;
+            height: 28px;
+            vertical-alignment: center;
+        }
+        for c in root.countdowns: CountdownLine {
+            item: c;
+            clicked => { root.open-day(c.date); }
+        }
+    }
+}
+
+// The home month calendar in a card (Figma "Home · busy day" frame 3), as tall as the tasks card beside it:
+// six weeks fit in 399 px with the tighter rows.
+export component CalendarCard inherits Rectangle {
+    in property <string> label;
+    in property <[DayCell]> days;
+    in property <[string]> week-names: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    in property <[bool]> week-off;
+    callback prev();
+    callback next();
+    callback open-day(string);
+    width: 347px;
+    height: 399px;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    VerticalLayout {
+        padding: 17px;
+        spacing: 0;
+        MonthCalendar {
+            label: root.label;
+            days: root.days;
+            week-names: root.week-names;
+            week-off: root.week-off;
+            prev => { root.prev(); }
+            next => { root.next(); }
+            open-day(d) => { root.open-day(d); }
+            head-gap: 18px;
+            names-h: 30px;
+            row-h: 45px;
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// The pixel companion (Figma "Home · busy day 1920p"), drawn from its 2x parts. Static for now (handover 16).
+export component Companion inherits Rectangle {
+    width: 266px;
+    height: 361px;
+    Image { x: 0; y: 0; width: 92px; height: 92px; source: @image-url("../../../ui/assets/companion-bubble.png"); }
+    Image { x: 15px; y: 118px; width: 251px; height: 243px; source: @image-url("../../../ui/assets/companion-body.png"); }
+    Image { x: 54px; y: 46px; width: 161px; height: 153px; source: @image-url("../../../ui/assets/companion-head.png"); }
+}

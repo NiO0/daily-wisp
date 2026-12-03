@@ -1,0 +1,10 @@
+/target
+.claude/settings.local.json
+
+# dev/test files kept locally
+ui/shots/
+ui/revisions/
+ui/shot.ps1
+ui/crop.ps1
+ui/contrast-report.txt
+crates/core/examples/

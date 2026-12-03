@@ -1,0 +1,664 @@
+// YouTube subscription import (mockups ui/screens/feeds-first-run.html and onboarding.html C/D): the feed
+// page's first-run steps, and the "Review import" dialog that shows the merge before anything changes.
+// Rust: src/import_view.rs reads the file on a thread and owns the rows.
+import { Scroller } from "scroll.slint";
+import { Theme, Tok } from "tokens.slint";
+import { Squishy } from "common.slint";
+
+export struct ImportRow {
+    // 0 channel to add, 1 channel to remove, 2 section header
+    kind: int,
+    id: string,
+    name: string,
+    initial: string,
+    checked: bool,
+}
+
+export global YtImport {
+    // Reading the chosen file.
+    in property <bool> busy;
+    // Error banner over the steps ("No subscriptions list in that ZIP."), and the step to redo (0 = none).
+    in property <string> error-title;
+    in property <string> error-body;
+    in property <int> error-step;
+    // The review dialog.
+    in property <bool> open;
+    in property <string> source;
+    in property <[ImportRow]> rows;
+    in property <int> new-count;
+    in property <int> removed-count;
+    in property <int> unchanged-count;
+    // Hand-added channels missing from the file, kept while `keep-manual` is on.
+    in property <int> manual-count;
+    in property <bool> keep-manual: true;
+    // Checked rows, for the confirm button.
+    in property <int> add-count;
+    in property <int> remove-count;
+    // How the first-run steps bring the list in: 0 a browser extension, 1 Google Takeout.
+    in-out property <int> method;
+    // A file is being dragged over the window (a drop anywhere in it imports the file).
+    in property <bool> drag-over;
+    // The app's own Firefox exporter is not published yet; its link says "coming soon" until then.
+    in property <bool> firefox-ready;
+    callback pick-file();
+    // Same as picking this file in the dialog (`--import <file>`, or a file dropped on the window).
+    callback import-path(string);
+    // A list copied by an extension, read from the clipboard by "Paste list".
+    callback import-text(string);
+    callback open-takeout();
+    // 0 the Firefox exporter, 1 the Chrome extension.
+    callback open-extension(int);
+    callback toggle-row(int);
+    callback toggle-keep-manual();
+    callback confirm();
+    callback cancel();
+    // Not a UI action: the reading thread reports back through it.
+    callback file-read();
+}
+
+export component AccentButton inherits Squishy {
+    in property <string> text;
+    in property <color> accent: Theme.c.accent-youtube;
+    height: 34px;
+    min-width: label.preferred-width + 40px;
+    depth: 0.94;
+    border-radius: Tok.radius-button;
+    background: !self.enabled ? Theme.c.text-dimmed : self.has-hover ? accent.darker(10%) : accent;
+    label := Text {
+        text: root.text;
+        color: Theme.c.text-on-accent;
+        font-size: Tok.font-body-size;
+        font-weight: 600;
+    }
+}
+
+export component GhostButton inherits Squishy {
+    in property <string> text;
+    height: 34px;
+    min-width: label.preferred-width + 32px;
+    depth: 0.94;
+    border-radius: Tok.radius-button;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    label := Text {
+        text: root.text;
+        color: Theme.c.text-section;
+        font-size: Tok.font-body-size;
+        font-weight: 600;
+    }
+}
+
+component Checkbox inherits Rectangle {
+    in property <bool> on;
+    width: 20px;
+    height: 20px;
+    border-radius: 5px;
+    border-width: on ? 0 : 1.5px;
+    border-color: Theme.c.text-dimmed;
+    background: on ? Theme.c.accent-youtube : transparent;
+    if root.on: Image {
+        source: @image-url("icons/check.svg");
+        width: 16px;
+        height: 16px;
+        colorize: Theme.c.text-on-accent;
+    }
+}
+
+export component StepCard inherits Rectangle {
+    in property <color> accent: Theme.c.accent-youtube;
+    in property <int> n;
+    in property <string> title;
+    in property <string> body;
+    in property <bool> flagged;
+    width: 211px;
+    // Taller when narrow cards wrap their text; the row stretches its cards to the tallest.
+    min-height: max(257px, inner.preferred-height);
+    background: Theme.c.bg-card;
+    border-radius: Tok.radius-card;
+    border-width: flagged ? 2px : 1px;
+    border-color: flagged ? root.accent : Theme.c.border-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    inner := VerticalLayout {
+        padding: 17px;
+        spacing: 10px;
+        alignment: start;
+        Rectangle {
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            border-width: root.flagged ? 0 : 1.5px;
+            border-color: root.accent;
+            background: root.flagged ? root.accent : transparent;
+            Text {
+                text: root.n;
+                font-size: Tok.font-body-size;
+                color: root.flagged ? Theme.c.text-on-accent : root.accent;
+            }
+        }
+        Text {
+            text: root.title;
+            font-size: Tok.font-card-title-size;
+            font-weight: Tok.font-card-title-weight;
+            wrap: word-wrap;
+            color: Theme.c.text-section;
+        }
+        Text {
+            text: root.body;
+            wrap: word-wrap;
+            font-size: Tok.font-body-size;
+            color: Theme.c.text-secondary;
+        }
+        @children
+    }
+}
+
+export component Arrow inherits VerticalLayout {
+    alignment: center;
+    Image {
+        source: @image-url("icons/chevron-right.svg");
+        width: 18px;
+        height: 18px;
+        colorize: Theme.c.text-tertiary;
+    }
+}
+
+component ExtLink inherits HorizontalLayout {
+    in property <string> text;
+    in property <string> note;
+    in property <bool> ready: true;
+    callback clicked();
+    spacing: 6px;
+    alignment: start;
+    Image {
+        source: @image-url("icons/link.svg");
+        width: 16px;
+        height: 16px;
+        y: (parent.height - self.height) / 2;
+        colorize: root.ready ? Theme.c.accent-blue : Theme.c.text-dimmed;
+    }
+    Text {
+        text: root.text;
+        color: root.ready ? Theme.c.accent-blue : Theme.c.text-tertiary;
+        TouchArea {
+            enabled: root.ready;
+            mouse-cursor: root.ready ? pointer : default;
+            clicked => { root.clicked(); }
+        }
+    }
+    if root.note != "": Text {
+        text: root.note;
+        font-size: Tok.font-small-size;
+        vertical-alignment: center;
+        color: Theme.c.text-tertiary;
+    }
+}
+
+// "Browser extension · 1 min" or "Google Takeout · 5 min".
+component MethodTab inherits Squishy {
+    in property <string> text;
+    in property <bool> on;
+    height: 34px;
+    min-width: label.preferred-width + 32px;
+    depth: 0.96;
+    border-radius: 17px;
+    border-width: 1px;
+    border-color: root.on ? Theme.c.accent-youtube : Theme.c.border-control;
+    background: root.on ? Theme.c.bg-row-selected : self.has-hover ? Theme.c.bg-hover : transparent;
+    label := Text {
+        text: root.text;
+        font-weight: root.on ? 600 : 400;
+        color: root.on ? Theme.c.text-section : Theme.c.text-secondary;
+    }
+}
+
+// The last step: drop the file here (or anywhere in the window), pick it, or paste a copied list.
+component DropCard inherits Rectangle {
+    min-height: 257px;
+    background: YtImport.drag-over ? Theme.c.bg-row-selected : Theme.c.bg-card;
+    border-radius: Tok.radius-card;
+    border-width: YtImport.drag-over ? 2px : 1.5px;
+    border-color: YtImport.drag-over || YtImport.error-step == 5 ? Theme.c.accent-youtube : Theme.c.border-control;
+    animate background, border-color { duration: 120ms; }
+    // Slint has no clipboard API: "Paste list" pastes into this hidden field and hands the text on.
+    clip := TextInput { visible: false; }
+    VerticalLayout {
+        padding: 17px;
+        spacing: 10px;
+        alignment: center;
+        HorizontalLayout {
+            alignment: center;
+            Image {
+                source: @image-url("icons/import.svg");
+                width: 34px;
+                height: 34px;
+                colorize: Theme.c.accent-youtube;
+            }
+        }
+        Text {
+            text: YtImport.busy ? "Reading the file…" : YtImport.drag-over ? "Let go to import" : "Drop the file here";
+            horizontal-alignment: center;
+            font-size: Tok.font-card-title-size;
+            font-weight: Tok.font-card-title-weight;
+            color: Theme.c.text-section;
+        }
+        Text {
+            text: "CSV, ZIP, OPML or JSON. Nothing changes until you confirm.";
+            horizontal-alignment: center;
+            wrap: word-wrap;
+            font-size: Tok.font-small-size;
+            color: Theme.c.text-tertiary;
+        }
+        // Side by side in the wide card, stacked in the narrow one (Takeout's fifth step).
+        if root.width >= 300px: HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            padding-top: 4px;
+            AccentButton {
+                text: "Open file…";
+                enabled: !YtImport.busy;
+                clicked => { YtImport.pick-file(); }
+            }
+            GhostButton {
+                text: "Paste list";
+                enabled: !YtImport.busy;
+                clicked => { root.paste(); }
+            }
+        }
+        if root.width < 300px: VerticalLayout {
+            spacing: 2px;
+            padding-top: 4px;
+            AccentButton {
+                text: "Open file…";
+                enabled: !YtImport.busy;
+                clicked => { YtImport.pick-file(); }
+            }
+            GhostButton {
+                text: "Paste list";
+                enabled: !YtImport.busy;
+                clicked => { root.paste(); }
+            }
+        }
+    }
+
+    function paste() {
+        clip.text = "";
+        clip.paste();
+        YtImport.import-text(clip.text);
+        clip.text = "";
+    }
+}
+
+// Shown on the YouTube page while no channel is followed, and as the setup wizard's YouTube step.
+export component YouTubeFirstRun inherits Rectangle {
+    // Narrow windows: no arrows, and the cards share the width (five card widths in both methods).
+    property <bool> tight: root.width < 1240px;
+    property <length> gap: root.tight ? 10px : 14px;
+    property <length> card-w: root.tight ? min(211px, (root.width - 40px - 4 * 10px) / 5) : 211px;
+    // The extension method has two step cards; its drop card takes the width of the other three.
+    property <length> wide-drop: 3 * root.card-w + (root.tight ? 2 * root.gap : 2 * 18px + 4 * root.gap);
+    VerticalLayout {
+        alignment: center;
+        spacing: Tok.space-l;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 64px;
+                height: 64px;
+                border-radius: 32px;
+                background: Theme.c.bg-card;
+                drop-shadow-offset-y: 2px;
+                drop-shadow-blur: 0px;
+                drop-shadow-color: Theme.c.accent-youtube;
+                Image {
+                    source: @image-url("icons/youtube.svg");
+                    width: 30px;
+                    height: 30px;
+                    colorize: Theme.c.accent-youtube;
+                }
+            }
+        }
+        Text {
+            text: "Bring your YouTube subscriptions";
+            horizontal-alignment: center;
+            font-size: 24px;
+            color: Theme.c.text-section;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                width: min(640px, root.width - 40px);
+                text: YtImport.method == 0
+                    ? "Export the list in the browser you watch YouTube in, then drop the file here. No Google login needed."
+                    : "Export them once from Google Takeout, then hand the file to this app. No Google login, takes about 5 minutes.";
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                color: Theme.c.text-secondary;
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+            MethodTab {
+                text: "Browser extension · 1 min";
+                on: YtImport.method == 0;
+                clicked => { YtImport.method = 0; }
+            }
+            MethodTab {
+                text: "Google Takeout · 5 min";
+                on: YtImport.method == 1;
+                clicked => { YtImport.method = 1; }
+            }
+        }
+        if YtImport.error-title != "": HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(1206px, root.width - 40px);
+                border-radius: Tok.radius-button;
+                background: Theme.c.status-error-bg;
+                HorizontalLayout {
+                    padding: 12px;
+                    padding-left: 18px;
+                    spacing: Tok.space-s;
+                    Text {
+                        text: YtImport.error-title;
+                        font-weight: 600;
+                        color: Theme.c.status-error;
+                    }
+                    Text {
+                        text: YtImport.error-body;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
+                        color: Theme.c.status-error;
+                    }
+                }
+            }
+        }
+        if YtImport.method == 0: HorizontalLayout {
+            alignment: center;
+            spacing: root.gap;
+            padding-top: 6px;
+            StepCard {
+                width: root.card-w;
+                n: 1;
+                title: "Add an exporter";
+                body: "To the browser you are signed in to YouTube with. You only need one.";
+                Rectangle { vertical-stretch: 1; }
+                ExtLink {
+                    text: "Firefox";
+                    ready: YtImport.firefox-ready;
+                    note: YtImport.firefox-ready ? "" : "coming soon";
+                    clicked => { YtImport.open-extension(0); }
+                }
+                ExtLink {
+                    text: "Chrome";
+                    clicked => { YtImport.open-extension(1); }
+                }
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 2;
+                title: "Export the list";
+                body: "Open youtube.com, press the extension’s button and save the list as a CSV file (or copy it).";
+            }
+            if !root.tight: Arrow { }
+            DropCard { width: root.wide-drop; }
+        }
+        if YtImport.method == 1: HorizontalLayout {
+            alignment: center;
+            spacing: root.gap;
+            padding-top: 6px;
+            StepCard {
+                width: root.card-w;
+                n: 1;
+                title: "Open Google Takeout";
+                body: "Sign in with the Google account you use on YouTube.";
+                Rectangle { vertical-stretch: 1; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Image {
+                        source: @image-url("icons/link.svg");
+                        width: 16px;
+                        height: 16px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.c.accent-blue;
+                    }
+                    Text {
+                        text: "Open Takeout";
+                        color: Theme.c.accent-blue;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { YtImport.open-takeout(); }
+                        }
+                    }
+                }
+                Text {
+                    text: "takeout.google.com";
+                    font-size: Tok.font-small-size;
+                    color: Theme.c.text-tertiary;
+                }
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 2;
+                title: "Pick subscriptions only";
+                body: "Under YouTube and YouTube Music, press All YouTube data included, then Deselect all, tick subscriptions, OK.";
+                flagged: YtImport.error-step == 2;
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 3;
+                title: "Create the export";
+                body: "Press Next step, keep .zip, then Create export. It usually takes a few minutes.";
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 4;
+                title: "Download the ZIP";
+                body: "Use the link in Google’s email (or the Takeout page). No need to unzip it.";
+            }
+            if !root.tight: Arrow { }
+            DropCard { width: root.card-w; }
+        }
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                width: min(640px, root.width - 40px);
+                text: "NewPipe, Invidious and FreeTube exports work too. Drop a file anywhere in this window.";
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                font-size: Tok.font-small-size;
+                color: Theme.c.text-tertiary;
+            }
+        }
+        // The feed page puts "or add one channel" here.
+        @children
+    }
+}
+
+component DiffTag inherits Rectangle {
+    in property <string> text;
+    in property <color> fg;
+    in property <color> bg;
+    height: 24px;
+    width: t.preferred-width + 18px;
+    border-radius: 12px;
+    background: bg;
+    t := Text { text: root.text; color: root.fg; font-size: Tok.font-small-size; }
+}
+
+// The merge preview. Nothing changes until "Add N, remove M".
+export component ImportDialog inherits Rectangle {
+    background: Theme.c.bg-overlay;
+    // Swallows clicks so the page underneath stays put.
+    TouchArea { }
+    Rectangle {
+        width: 620px;
+        height: min(root.height - 80px, 640px);
+        background: Theme.c.bg-card;
+        border-radius: Tok.radius-card;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000040;
+        VerticalLayout {
+            padding: 24px;
+            spacing: 14px;
+            Text {
+                text: "Review import";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+            }
+            Text {
+                text: "From \{YtImport.source}. Nothing changes until you confirm.";
+                wrap: word-wrap;
+                color: Theme.c.text-secondary;
+            }
+            HorizontalLayout {
+                spacing: Tok.space-s;
+                alignment: start;
+                DiffTag { text: "\{YtImport.new-count} new"; fg: Theme.c.status-success; bg: Theme.c.status-success-bg; }
+                if YtImport.removed-count > 0: DiffTag {
+                    text: "\{YtImport.removed-count} no longer subscribed";
+                    fg: Theme.c.status-warning;
+                    bg: Theme.c.status-warning-bg;
+                }
+                DiffTag { text: "\{YtImport.unchanged-count} unchanged"; fg: Theme.c.text-secondary; bg: Theme.c.bg-inset; }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                border-width: 1px;
+                border-color: Theme.c.border-subtle;
+                border-radius: Tok.radius-inset;
+                clip: true;
+                if YtImport.rows.length == 0: Text {
+                    text: "Your list already matches the file.";
+                    color: Theme.c.text-tertiary;
+                }
+                Scroller {
+                    VerticalLayout {
+                        alignment: start;
+                        for row[i] in YtImport.rows: Rectangle {
+                            height: row.kind == 2 ? 34px : 46px;
+                            background: row.kind == 2 ? Theme.c.bg-inset : row-ta.has-hover ? Theme.c.bg-hover : transparent;
+                            if row.kind == 2: Text {
+                                x: 14px;
+                                text: row.name;
+                                font-size: Tok.font-small-size;
+                                font-weight: 600;
+                                color: row.id == "new" ? Theme.c.status-success : Theme.c.status-warning;
+                            }
+                            if row.kind != 2: HorizontalLayout {
+                                padding-left: 14px;
+                                padding-right: 14px;
+                                spacing: 12px;
+                                VerticalLayout { alignment: center; Checkbox { on: row.checked; } }
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 30px;
+                                        height: 30px;
+                                        border-radius: 15px;
+                                        background: Theme.c.bg-inset;
+                                        Text { text: row.initial; color: Theme.c.text-tertiary; font-size: Tok.font-small-size; }
+                                    }
+                                }
+                                Text {
+                                    text: row.name;
+                                    horizontal-stretch: 1;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                    color: row.kind == 1 && row.checked ? Theme.c.text-tertiary : Theme.c.text-body;
+                                }
+                                Text {
+                                    text: !row.checked ? "kept as is" : row.kind == 0 ? "will be added" : "will be removed";
+                                    vertical-alignment: center;
+                                    font-size: Tok.font-small-size;
+                                    color: Theme.c.text-tertiary;
+                                }
+                            }
+                            row-ta := TouchArea {
+                                enabled: row.kind != 2;
+                                clicked => { YtImport.toggle-row(i); }
+                            }
+                        }
+                    }
+                }
+            }
+            if YtImport.manual-count > 0: Rectangle {
+                height: 24px;
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout { alignment: center; Checkbox { on: YtImport.keep-manual; } }
+                    Text {
+                        text: YtImport.keep-manual
+                            ? "Never remove channels I added by hand (\{YtImport.manual-count} kept, not shown here)"
+                            : "Never remove channels I added by hand";
+                        vertical-alignment: center;
+                        color: Theme.c.text-secondary;
+                        horizontal-stretch: 1;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { YtImport.toggle-keep-manual(); }
+                }
+            }
+            HorizontalLayout {
+                alignment: end;
+                spacing: Tok.space-s;
+                GhostButton { text: "Cancel"; clicked => { YtImport.cancel(); } }
+                AccentButton {
+                    text: YtImport.add-count + YtImport.remove-count == 0 ? "Nothing to change"
+                        : YtImport.remove-count == 0 ? "Add \{YtImport.add-count}"
+                        : YtImport.add-count == 0 ? "Remove \{YtImport.remove-count}"
+                        : "Add \{YtImport.add-count}, remove \{YtImport.remove-count}";
+                    enabled: YtImport.add-count + YtImport.remove-count > 0;
+                    clicked => { YtImport.confirm(); }
+                }
+            }
+        }
+    }
+}
+
+// Above a feed page that works without an account: what adding your data brings, and a button to the steps.
+export component SetupPrompt inherits Rectangle {
+    in property <string> text;
+    in property <string> button;
+    in property <color> accent: Theme.c.accent-youtube;
+    callback clicked();
+    border-radius: Tok.radius-card;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 18px;
+        spacing: Tok.space-l;
+        Rectangle {
+            width: 4px;
+            border-radius: 2px;
+            background: root.accent;
+        }
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            wrap: word-wrap;
+            vertical-alignment: center;
+            color: Theme.c.text-section;
+        }
+        VerticalLayout {
+            alignment: center;
+            AccentButton {
+                text: root.button;
+                accent: root.accent;
+                clicked => { root.clicked(); }
+            }
+        }
+    }
+}

@@ -1,0 +1,572 @@
+//! YouTube search through yt-dlp's `ytsearch` (handover 7, option b: no API key, slower, may break).
+//!
+//! Runs yt-dlp with `--flat-playlist`, which reads only the search page: one request, no per-video
+//! lookups. Flat results carry no upload date, so the UI shows views instead.
+
+use std::ffi::OsString;
+use std::io::Read;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use crate::model::{Item, ItemKind, Platform};
+use crate::twitch::LiveStream;
+use crate::youtube;
+
+/// Field separator in yt-dlp's output. Titles contain `|` and tabs; they never contain this.
+const SEP: char = '\u{1f}';
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    pub video_id: String,
+    pub title: String,
+    pub channel: String,
+    pub channel_id: String,
+    pub duration_secs: Option<u32>,
+    pub views: Option<u64>,
+    pub live: bool,
+}
+
+impl SearchResult {
+    pub fn url(&self) -> String {
+        format!("https://www.youtube.com/watch?v={}", self.video_id)
+    }
+}
+
+/// Arguments for a search returning up to `count` videos. The query is one argument (no shell).
+pub fn search_args(query: &str, count: u32) -> Vec<String> {
+    let fields = ["id", "title", "channel", "channel_id", "duration", "view_count", "live_status"];
+    let template = fields.map(|f| format!("%({f})s")).join(&SEP.to_string());
+    vec![
+        "--flat-playlist".into(),
+        "--no-warnings".into(),
+        "--ignore-config".into(),
+        "--print".into(),
+        template,
+        format!("ytsearch{count}:{query}"),
+    ]
+}
+
+/// One result per line; yt-dlp prints `NA` for missing fields. Lines without a video id are skipped.
+pub fn parse_search(stdout: &str) -> Vec<SearchResult> {
+    let field = |s: &str| if s == "NA" { String::new() } else { s.to_string() };
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(SEP).collect();
+            if f.len() != 7 || f[0].is_empty() || f[0] == "NA" {
+                return None;
+            }
+            Some(SearchResult {
+                video_id: f[0].to_string(),
+                title: field(f[1]),
+                channel: field(f[2]),
+                channel_id: field(f[3]),
+                // Durations come as "1296" or "1296.0".
+                duration_secs: f[4].parse::<f64>().ok().map(|d| d as u32),
+                views: f[5].parse().ok(),
+                live: f[6] == "is_live",
+            })
+        })
+        .collect()
+}
+
+/// Runs the search. Blocking (a few seconds); call it off the UI thread.
+pub fn search(query: &str, count: u32) -> Result<Vec<SearchResult>, String> {
+    Ok(parse_search(&run(&search_args(query, count))?))
+}
+
+/// Arguments for a channel's latest uploads (the Videos tab: no Shorts, no streams). The fallback when the
+/// channel's RSS feed fails, which it often does (Nov 2026). `approximate_date` makes the flat listing carry a
+/// timestamp, rounded to the day (midnight UTC); one request, about 1.5 s.
+pub fn uploads_args(channel_id: &str, count: u32) -> Vec<String> {
+    let fields = ["id", "title", "playlist_channel", "timestamp", "duration", "live_status"];
+    let template = fields.map(|f| format!("%({f})s")).join(&SEP.to_string());
+    vec![
+        "--flat-playlist".into(),
+        "--no-warnings".into(),
+        "--ignore-config".into(),
+        "--extractor-args".into(),
+        "youtubetab:approximate_date".into(),
+        "-I".into(),
+        format!("1:{count}"),
+        "--print".into(),
+        template,
+        format!("https://www.youtube.com/channel/{channel_id}/videos"),
+    ]
+}
+
+/// Uploads in feed form. Entries without an id or a date (upcoming premieres) are skipped.
+pub fn parse_uploads(stdout: &str, channel_id: &str, now: i64) -> Vec<Item> {
+    let field = |s: &str| if s == "NA" { String::new() } else { s.to_string() };
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(SEP).collect();
+            if f.len() != 6 || f[0].is_empty() || f[0] == "NA" {
+                return None;
+            }
+            let published_at: i64 = f[3].parse().ok()?;
+            Some(Item {
+                platform: Platform::YouTube,
+                external_id: f[0].to_string(),
+                channel_id: channel_id.to_string(),
+                channel_name: field(f[2]),
+                title: field(f[1]),
+                description: String::new(),
+                published_at,
+                kind: if f[5] == "is_live" { ItemKind::Live } else { ItemKind::Upload },
+                url: format!("https://www.youtube.com/watch?v={}", f[0]),
+                thumbnail_url: Some(youtube::thumbnail_url(f[0])),
+                duration_secs: f[4].parse::<f64>().ok().map(|d| d as u32),
+                seen: false,
+                fetched_at: now,
+            })
+        })
+        .collect()
+}
+
+/// A channel's latest `count` uploads. Blocking; call it off the UI thread.
+pub fn channel_uploads(channel_id: &str, count: u32, now: i64) -> Result<Vec<Item>, String> {
+    Ok(parse_uploads(&run(&uploads_args(channel_id, count))?, channel_id, now))
+}
+
+/// Arguments that print the channel id and name behind a channel tab or a video page. A channel tab lists
+/// its videos as playlist entries (the channel is in `playlist_channel*`); a video page has it in `channel*`.
+/// Only the first entry is read: about 1.8 s for a Videos tab [measured Nov 2026].
+pub fn lookup_args(url: &str) -> Vec<String> {
+    let fields = ["playlist_channel_id", "playlist_channel", "channel_id", "channel"];
+    let template = fields.map(|f| format!("%({f})s")).join(&SEP.to_string());
+    vec![
+        "--flat-playlist".into(),
+        "--no-warnings".into(),
+        "--ignore-config".into(),
+        "--playlist-items".into(),
+        "1".into(),
+        "--print".into(),
+        template,
+        url.into(),
+    ]
+}
+
+/// The (id, name) from `lookup_args` output, or None when the page listed nothing.
+pub fn parse_lookup(stdout: &str) -> Option<(String, String)> {
+    stdout.lines().find_map(|line| {
+        let f: Vec<&str> = line.split(SEP).collect();
+        let pick = |id: &str, name: &str| {
+            youtube::is_channel_id(id).then(|| (id.to_string(), if name == "NA" { String::new() } else { name.to_string() }))
+        };
+        match f.as_slice() {
+            [pid, pname, cid, cname] => pick(pid, pname).or_else(|| pick(cid, cname)),
+            _ => None,
+        }
+    })
+}
+
+/// The channel behind a pasted link: (id, name). A channel id needs no lookup; its name comes with the
+/// first feed check. Blocking (about 2 s for a lookup); call it off the UI thread.
+pub fn resolve_channel(input: &str) -> Result<(String, String), String> {
+    let url = match youtube::parse_channel_ref(input)? {
+        youtube::ChannelRef::Id(id) => return Ok((id, String::new())),
+        youtube::ChannelRef::Lookup(url) => url,
+    };
+    let first = run(&lookup_args(&url));
+    // A channel without a Videos tab (only Shorts or streams) fails there; its main page still names it.
+    let found = match (&first, url.strip_suffix("/videos")) {
+        (Ok(out), _) if parse_lookup(out).is_some() => parse_lookup(out),
+        // No such channel: the main page would 404 too.
+        (Err(e), _) if e.contains("404") => None,
+        (_, Some(base)) => run(&lookup_args(base)).ok().and_then(|out| parse_lookup(&out)),
+        _ => None,
+    };
+    found.ok_or_else(|| match first {
+        Err(e) if e.contains("404") => "YouTube has no channel at that address.".to_string(),
+        Err(e) if e.contains("isn't installed") => e,
+        _ => "Couldn't find a channel there. Check the link and try again.".to_string(),
+    })
+}
+
+/// A past broadcast from a Twitch channel's Videos page, read without a Twitch login.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TwitchVod {
+    /// The numeric video id.
+    pub id: String,
+    pub title: String,
+    pub duration_secs: Option<u32>,
+    pub views: Option<u64>,
+    /// Read from the thumbnail's path; the flat listing carries no date.
+    pub started_at: Option<i64>,
+    pub thumbnail_url: String,
+}
+
+impl TwitchVod {
+    pub fn url(&self) -> String {
+        format!("https://www.twitch.tv/videos/{}", self.id)
+    }
+}
+
+/// Arguments for a channel's latest past broadcasts, newest first: one request, about 2 s [measured Nov 2026].
+pub fn twitch_vods_args(login: &str, count: u32) -> Vec<String> {
+    let fields = ["id", "title", "duration", "view_count", "thumbnail"];
+    let template = fields.map(|f| format!("%({f})s")).join(&SEP.to_string());
+    vec![
+        "--flat-playlist".into(),
+        "--no-warnings".into(),
+        "--ignore-config".into(),
+        "-I".into(),
+        format!("1:{count}"),
+        "--print".into(),
+        template,
+        format!("https://www.twitch.tv/{login}/videos?filter=archives&sort=time"),
+    ]
+}
+
+pub fn parse_twitch_vods(stdout: &str) -> Vec<TwitchVod> {
+    let field = |s: &str| if s == "NA" { String::new() } else { s.to_string() };
+    stdout
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split(SEP).collect();
+            let [id, title, duration, views, thumb] = f.as_slice() else { return None };
+            let id = id.strip_prefix('v').unwrap_or(id);
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            Some(TwitchVod {
+                id: id.to_string(),
+                title: field(title),
+                duration_secs: duration.parse::<f64>().ok().map(|d| d as u32),
+                views: views.parse().ok(),
+                started_at: vod_start(thumb),
+                thumbnail_url: field(thumb),
+            })
+        })
+        .collect()
+}
+
+/// VOD thumbnails sit under `…/{hash}_{login}_{stream id}_{start, unix seconds}//thumb/…` [inferred from Nov 2026
+/// URLs: the last number matched each broadcast's start]. None when the path looks different.
+fn vod_start(thumb: &str) -> Option<i64> {
+    let dir = &thumb[..thumb.find("//thumb")?];
+    let start: i64 = dir.rsplit('_').next()?.parse().ok()?;
+    // 2010 to 2100: anything else is not a timestamp.
+    (1_262_304_000..4_102_444_800).contains(&start).then_some(start)
+}
+
+/// Arguments for a channel's live stream. yt-dlp fails with "not currently live" when it is offline.
+pub fn twitch_live_args(login: &str) -> Vec<String> {
+    let fields = ["uploader_id", "uploader", "description", "timestamp", "thumbnail"];
+    let template = fields.map(|f| format!("%({f})s")).join(&SEP.to_string());
+    vec![
+        "--no-warnings".into(),
+        "--ignore-config".into(),
+        "--print".into(),
+        template,
+        format!("https://www.twitch.tv/{login}"),
+    ]
+}
+
+/// The stream from `twitch_live_args` output. yt-dlp gives no viewer count or game, and no user id, so the
+/// stream cannot be followed from here. The stream title is in `description` (`title` is "Name (live) date").
+pub fn parse_twitch_live(stdout: &str, login: &str) -> Option<LiveStream> {
+    let field = |s: &str| if s == "NA" { String::new() } else { s.to_string() };
+    let line = stdout.lines().find(|l| l.contains(SEP))?;
+    let [id, name, title, started, thumb] = line.split(SEP).collect::<Vec<_>>()[..] else { return None };
+    let login = if id == "NA" { login.to_string() } else { id.to_lowercase() };
+    Some(LiveStream {
+        user_id: String::new(),
+        name: if name == "NA" { login.clone() } else { name.to_string() },
+        login,
+        title: field(title),
+        game: String::new(),
+        viewers: 0,
+        started_at: started.parse().unwrap_or(0),
+        // The template comes back filled with 0x0, which serves a full-size frame.
+        thumbnail_url: field(thumb).replace("-0x0.", "-320x180."),
+    })
+}
+
+/// A channel's live stream (None while offline) and latest past broadcasts, both fetched at once. Blocking
+/// (about 2 s); call it off the UI thread.
+pub fn twitch_channel(login: &str, count: u32) -> Result<(Option<LiveStream>, Vec<TwitchVod>), String> {
+    let (live, vods) = std::thread::scope(|s| {
+        let live = s.spawn(|| run(&twitch_live_args(login)));
+        let vods = run(&twitch_vods_args(login, count));
+        (live.join().unwrap_or_else(|_| Err("yt-dlp failed".into())), vods)
+    });
+    let live = match live {
+        Ok(out) => parse_twitch_live(&out, login),
+        Err(e) if e.contains("does not exist") => return Err(format!("Twitch has no channel named “{login}”.")),
+        Err(e) if e.contains("isn't installed") => return Err(e),
+        // "not currently live", or a failure the broadcasts below may still get past.
+        Err(_) => None,
+    };
+    match vods {
+        Ok(out) => Ok((live, parse_twitch_vods(&out))),
+        Err(_) if live.is_some() => Ok((live, Vec::new())),
+        Err(e) => Err(format!("Couldn't load “{login}” from Twitch ({e}).")),
+    }
+}
+
+/// What yt-dlp says when it was installed with pip and so cannot update itself.
+const PIP_INSTALL: &str = "installed yt-dlp with pip";
+
+/// Updates yt-dlp, which breaks when YouTube changes (handover 9). The standalone build updates itself
+/// (`-U`). A pip install refuses that, so it is updated with pip through the `py` launcher (`python` on
+/// PATH can be the Microsoft Store stub), with the `default` extras: they include yt-dlp-ejs, the
+/// challenge solver scripts. Blocking (up to a minute); call it off the UI thread. Returns what was done.
+pub fn update() -> Result<String, String> {
+    match run(&["-U".into()]) {
+        Ok(out) => Ok(last_line(&out).to_string()),
+        Err(e) if e.contains(PIP_INSTALL) => {
+            // Only update the Python that has yt-dlp; on another one, pip would install a second copy.
+            spawn("py", &["-I", "-c", "import yt_dlp"]).map_err(|_| "the py launcher can't find yt-dlp".to_string())?;
+            spawn("py", &["-I", "-m", "pip", "install", "-U", "--quiet", "--disable-pip-version-check", "yt-dlp[default]"])?;
+            Ok("checked with pip".into())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Everything yt-dlp knows about one video (`-J`): every format with its URL, the title, whether it is live.
+/// Stops yt-dlp as soon as `cancelled` returns true (the player no longer wants this video).
+pub fn video_json(url: &str, cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    let args = ["--no-warnings", "--no-playlist", "--extractor-args", SKIP_MANIFESTS, "-J", "--", url];
+    run_until(&args.map(String::from), cancelled)
+}
+
+/// Skips the HLS and DASH manifests: `youtube_play` only uses plain HTTPS formats and hands live streams
+/// to mpv's hook, and not fetching them cut a `-J` call from 3.6-4.3 s to 3.0 s [checked 18 Nov 2026].
+const SKIP_MANIFESTS: &str = "youtube:skip=hls,dash";
+
+/// `video_json` for several videos in one run, so they share yt-dlp's start-up (~1.1 s). Calls `on_video`
+/// with each video's JSON as soon as yt-dlp prints it; videos it can't read are skipped.
+pub fn each_video_json(urls: &[String], mut on_video: impl FnMut(&str)) -> Result<(), String> {
+    use std::io::BufRead;
+    let mut args = vec!["--encoding", "utf-8", "--no-warnings", "--no-playlist", "--ignore-errors"];
+    args.extend(["--extractor-args", SKIP_MANIFESTS, "-j", "--"]);
+    args.extend(urls.iter().map(String::as_str));
+    let mut child = command("yt-dlp", &args)
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("couldn't start yt-dlp: {e}"))?;
+    if let Some(out) = child.stdout.take() {
+        for line in std::io::BufReader::new(out).lines() {
+            let Ok(line) = line else { break };
+            if !line.trim().is_empty() {
+                on_video(&line);
+            }
+        }
+    }
+    let _ = child.wait();
+    Ok(())
+}
+
+/// Runs yt-dlp without a console window and returns its stdout.
+fn run(args: &[String]) -> Result<String, String> {
+    run_until(args, &|| false)
+}
+
+fn run_until(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    // Piped output is otherwise in the Windows code page (cp1252 here): "–" arrived as byte 0x96 and CJK
+    // titles as "?" [checked 15 Nov 2026].
+    let args: Vec<&str> = ["--encoding", "utf-8"].into_iter().chain(args.iter().map(String::as_str)).collect();
+    spawn_until("yt-dlp", &args, cancelled)
+}
+
+/// Runs a program without a console window and returns its stdout, or the last line of its stderr.
+fn spawn(program: &str, args: &[&str]) -> Result<String, String> {
+    spawn_until(program, args, &|| false)
+}
+
+/// How often a running program is checked for having finished or being cancelled.
+const POLL: Duration = Duration::from_millis(50);
+
+/// `spawn` that kills the program as soon as `cancelled` returns true.
+fn spawn_until(program: &str, args: &[&str], cancelled: &dyn Fn() -> bool) -> Result<String, String> {
+    let mut child = command(program, args).stderr(Stdio::piped()).spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{program} isn't installed or isn't on PATH."),
+        _ => format!("couldn't start {program}: {e}"),
+    })?;
+    // Each pipe on its own thread, so a full pipe never stalls the program (-J prints about 1 MB).
+    let out = read_all(child.stdout.take());
+    let err = read_all(child.stderr.take());
+    let status = loop {
+        if cancelled() {
+            // The readers end by themselves once the pipes close.
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{program} was cancelled"));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(POLL),
+            Err(e) => return Err(format!("couldn't wait for {program}: {e}")),
+        }
+    };
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
+        return Err(format!("{program} failed: {}", last_line(&err)));
+    }
+    Ok(String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned())
+}
+
+/// `program` with `args`, its stdout piped, without a console window.
+/// yt-dlp's executable: PATH first, then where winget puts it (its Links folder, else the package
+/// folder). The app's PATH is the one it started with, so an install made while it runs (Settings, the
+/// setup wizard) is found without a restart.
+pub fn find_ytdlp() -> Option<PathBuf> {
+    let exe = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    let on_path = std::env::var_os("PATH")
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|p| p.is_file()));
+    if on_path.is_some() {
+        return on_path;
+    }
+    let winget = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Microsoft").join("WinGet");
+    let link = winget.join("Links").join(exe);
+    if link.is_file() {
+        return Some(link);
+    }
+    std::fs::read_dir(winget.join("Packages"))
+        .ok()?
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("yt-dlp.yt-dlp"))
+        .map(|e| e.path().join(exe))
+        .find(|p| p.is_file())
+}
+
+/// PATH with yt-dlp's folder added when it isn't on it, for mpv: its ytdl hook runs `yt-dlp` by name.
+/// None when nothing needs adding.
+pub fn path_with_ytdlp() -> Option<OsString> {
+    let dir = find_ytdlp()?.parent()?.to_path_buf();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    if std::env::split_paths(&path).any(|d| d == dir) {
+        return None;
+    }
+    std::env::join_paths(std::env::split_paths(&path).chain([dir])).ok()
+}
+
+fn command(program: &str, args: &[&str]) -> Command {
+    let exe: OsString = match program {
+        "yt-dlp" => find_ytdlp().map_or_else(|| program.into(), PathBuf::into_os_string),
+        _ => program.into(),
+    };
+    let mut cmd = Command::new(exe);
+    cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
+fn read_all<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    })
+}
+
+fn last_line(text: &str) -> &str {
+    text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("no details")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancelling_stops_the_program_at_once() {
+        let (program, args): (&str, &[&str]) = if cfg!(windows) { ("ping", &["-n", "30", "127.0.0.1"]) } else { ("sleep", &["30"]) };
+        let start = std::time::Instant::now();
+        let r = spawn_until(program, args, &|| start.elapsed() > Duration::from_millis(200));
+        assert_eq!(r, Err(format!("{program} was cancelled")));
+        assert!(start.elapsed() < Duration::from_secs(3));
+        // Not cancelled: the output comes back as before.
+        let (program, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "echo hi"]) } else { ("echo", &["hi"]) };
+        assert_eq!(spawn(program, args).map(|s| s.trim().to_string()), Ok("hi".into()));
+    }
+
+    #[test]
+    fn parses_flat_results_with_pipes_in_titles() {
+        let line = |fields: [&str; 7]| fields.join(&SEP.to_string());
+        let out = [
+            line(["Vl9xPl93HgE", "[N5] Japanese | My daily life |", "Kaneko", "UCRP", "4691", "180290", "NA"]),
+            line(["abc", "Live now", "Somebody", "UCx", "NA", "NA", "is_live"]),
+            line(["NA", "no id", "x", "y", "1", "2", "NA"]),
+            "garbage".to_string(),
+        ]
+        .join("\n");
+        let r = parse_search(&out);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0].title, "[N5] Japanese | My daily life |");
+        assert_eq!((r[0].duration_secs, r[0].views, r[0].live), (Some(4691), Some(180_290), false));
+        assert_eq!((r[1].duration_secs, r[1].views, r[1].live), (None, None, true));
+        assert_eq!(r[1].url(), "https://www.youtube.com/watch?v=abc");
+    }
+
+    #[test]
+    fn uploads_become_feed_items() {
+        let line = |fields: [&str; 6]| fields.join(&SEP.to_string());
+        let out = [
+            line(["0V-4lQYNugA", "Why can't you touch Stonehenge?", "Tom Scott", "1794268800", "1585", "NA"]),
+            line(["prem1", "Premiere tomorrow", "Tom Scott", "NA", "NA", "is_upcoming"]),
+        ]
+        .join("
+");
+        let items = parse_uploads(&out, "UCBa659QWEk1AI4Tg--mrJ2A", 5);
+        assert_eq!(items.len(), 1);
+        let it = &items[0];
+        assert_eq!((it.published_at, it.duration_secs, it.kind), (1_794_268_800, Some(1585), ItemKind::Upload));
+        assert_eq!((it.channel_name.as_str(), it.fetched_at), ("Tom Scott", 5));
+        assert_eq!(it.thumbnail_url.as_deref(), Some("https://i.ytimg.com/vi/0V-4lQYNugA/mqdefault.jpg"));
+    }
+
+    #[test]
+    fn lookups_read_the_tab_or_the_video_channel() {
+        let line = |fields: [&str; 4]| fields.join(&SEP.to_string());
+        let id = "UCsXVk37bltHxD1rDPwtNM8Q";
+        let tab = line([id, "Kurzgesagt – In a Nutshell", "NA", "NA"]);
+        assert_eq!(parse_lookup(&tab), Some((id.into(), "Kurzgesagt – In a Nutshell".into())));
+        let video = line(["NA", "NA", "UCuAXFkgsw1L7xaCfnd5JJOw", "Rick Astley"]);
+        assert_eq!(parse_lookup(&video), Some(("UCuAXFkgsw1L7xaCfnd5JJOw".into(), "Rick Astley".into())));
+        assert_eq!(parse_lookup(&line(["NA", "NA", "NA", "NA"])), None);
+        assert_eq!(parse_lookup(""), None);
+        assert_eq!(lookup_args("https://x").last().unwrap(), "https://x");
+    }
+
+    #[test]
+    fn twitch_channels_without_a_login() {
+        let line = |fields: &[&str]| fields.join(&SEP.to_string());
+        let thumb = "https://static-cdn.jtvnw.net/cf_vods/d2nvs31859zcd8/466428cf322fec7a19c3_gamesdonequick_319908603351_1794678300//thumb/thumb0-320x180.jpg";
+        let out = [
+            line(&["v2928766902", "GDQx 2026 — Kickoff", "33229.0", "744", thumb]),
+            line(&["v2", "Odd thumbnail", "NA", "NA", "NA"]),
+            line(&["NA", "no id", "1", "2", "NA"]),
+        ]
+        .join("\n");
+        let vods = parse_twitch_vods(&out);
+        assert_eq!(vods.len(), 2);
+        assert_eq!((vods[0].id.as_str(), vods[0].duration_secs, vods[0].views), ("2928766902", Some(33229), Some(744)));
+        assert_eq!(vods[0].started_at, Some(1_794_678_300));
+        assert_eq!(vods[0].url(), "https://www.twitch.tv/videos/2928766902");
+        assert_eq!((vods[1].started_at, vods[1].thumbnail_url.as_str()), (None, ""));
+
+        let live = line(&["lofigirl", "LofiGirl", "lofi hip hop radio", "1794727308", "https://x/live_user_lofigirl-0x0.jpg"]);
+        let s = parse_twitch_live(&live, "LofiGirl").unwrap();
+        assert_eq!((s.login.as_str(), s.name.as_str(), s.title.as_str()), ("lofigirl", "LofiGirl", "lofi hip hop radio"));
+        assert_eq!((s.started_at, s.thumbnail_url.as_str()), (1_794_727_308, "https://x/live_user_lofigirl-320x180.jpg"));
+        assert_eq!(s.url(), "https://www.twitch.tv/lofigirl");
+        assert!(parse_twitch_live("", "x").is_none());
+    }
+
+    #[test]
+    fn query_stays_one_argument() {
+        let args = search_args("-rm rf; \"x\"", 24);
+        assert_eq!(args.last().unwrap(), "ytsearch24:-rm rf; \"x\"");
+    }}

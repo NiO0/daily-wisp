@@ -1,0 +1,12 @@
+# Build speed (17 Nov 2026).
+
+# Rust's bundled LLVM linker: links much faster than MSVC's link.exe and ships with rustup.
+[target.x86_64-pc-windows-msvc]
+linker = "rust-lld.exe"
+# The C runtime goes inside the exe (19 Nov 2026, user's request), so it runs on a PC without the
+# Visual C++ Redistributable (vcruntime140.dll): the exe alone is the whole app.
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# rustc overflows its default stack on the Slint-generated app code since the focus dial (18 Nov 2026).
+[env]
+RUST_MIN_STACK = "67108864"

@@ -1,0 +1,672 @@
+// The Twitch feed page (Figma "Twitch / Feed", mockup ui/screens/feeds.html B): chips, a "Live now" row
+// above "Recent broadcasts", and the login steps (feeds-first-run.html, ui/steps.js). With nothing followed and no
+// login, the pill opens a channel by name instead (no account needed), under a prompt that leads to the steps.
+// Rust: src/twitch_view.rs owns the data, the Helix and yt-dlp calls and the device-code login.
+import { Scroller } from "scroll.slint";
+import { Theme, Tok } from "tokens.slint";
+import { Squishy, TextField, OutlineButton, BackLink } from "common.slint";
+import { FeedCardData, FeedCard, Chip, SearchPill, Thumbs } from "feed.slint";
+import { AccentButton, GhostButton, StepCard, Arrow, SetupPrompt } from "import.slint";
+
+// A section heading ("Live now  4") or a row of cards.
+export struct TwRow {
+    header: string,
+    count: int,
+    live: bool,
+    cards: [FeedCardData],
+}
+
+// One "Find channels" result.
+export struct ChannelResultData {
+    name: string,
+    // "Live · Minecraft · day 41", or the game and last title.
+    sub: string,
+    live: bool,
+    // Profile picture URL, loaded through Thumbs.
+    avatar: string,
+    // 0 not in the app, 1 added here (Remove), 2 followed on Twitch (kept by the follow sync).
+    state: int,
+}
+
+export global TwFeed {
+    in property <[TwRow]> rows;
+    // 0 all, 1 live, 2 unwatched
+    in property <int> chip;
+    in property <int> live-count;
+    in property <int> unseen;
+    in property <int> channel-count;
+    in property <string> updated;
+    in property <bool> refreshing;
+    // The running sync, for the setup wizard's sync step: channels done and in total.
+    in property <int> sync-done;
+    in property <int> sync-total;
+    in property <string> empty-title;
+    in property <string> empty-body;
+    in-out property <int> columns: 3;
+    // The card whose video is open in the player, or -1.
+    in property <int> playing: -1;
+    // Live streams for the home page's fallback list (home_feeds.slint), with the live row's card ids.
+    in property <[FeedCardData]> live-now;
+
+    // Account: 0 no Client ID saved yet, 1 logged out (Connect shows a code), 2 connected.
+    in property <int> account;
+    in property <string> login;
+    // The device-code login in progress: the code to type, "Waiting · 24:13", or empty.
+    in property <string> code;
+    in property <string> wait-label;
+    in property <bool> code-expired;
+    // Shown over the steps, or in the banner above the grid.
+    in property <string> error;
+    in-out property <string> client-id;
+    // The login steps, opened from the prompt above the page while nothing is followed and no login is set.
+    in-out property <bool> steps;
+
+    callback set-chip(int);
+    callback open(int);
+    callback hover(int, bool);
+    callback toggle-seen(int);
+    callback refresh();
+    callback load-more();
+    callback columns-changed();
+    callback save-client-id(string);
+    callback open-console();
+    callback open-activate();
+    callback connect();
+    callback log-out();
+    // The page became visible: starts the login when one is needed.
+    callback shown();
+
+    // The search pill searches Twitch's live streams; results replace the feed until "Back to feed".
+    in-out property <string> query;
+    in property <bool> search-mode;
+    // "24 live streams on Twitch for “…”", "Searching Twitch…" or an error, shown in place of the chips.
+    in property <string> results-label;
+    // Enter searches; an empty query returns to the feed.
+    callback search(string);
+    callback search-done();
+
+    // "Find channels": a separate view that searches Twitch, not the feed (mockup feeds.html F).
+    in property <bool> finding;
+    in-out property <string> find-query;
+    in property <[ChannelResultData]> results;
+    // "Searching Twitch…", "20 channels on Twitch · …" or an error.
+    in property <string> find-label;
+    callback find-open();
+    callback find-close();
+    callback find-search(string);
+    // Add or remove the result at this index.
+    callback find-toggle(int);
+    callback find-done();
+    // Not UI actions: background work reports back through these.
+    callback synced();
+    callback login-event();
+}
+
+component Link inherits HorizontalLayout {
+    in property <string> text;
+    callback clicked();
+    spacing: 6px;
+    alignment: start;
+    Image {
+        source: @image-url("icons/link.svg");
+        width: 16px;
+        height: 16px;
+        y: (parent.height - self.height) / 2;
+        colorize: Theme.c.accent-blue;
+    }
+    Text {
+        text: root.text;
+        color: Theme.c.accent-blue;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+// The code, large, with Copy and New code. Copy goes through a hidden TextInput: Slint has no clipboard API.
+component CodeBlock inherits VerticalLayout {
+    in property <bool> large: true;
+    spacing: 8px;
+    clip := TextInput { text: TwFeed.code; visible: false; }
+    Text {
+        text: TwFeed.code-expired ? "Expired" : TwFeed.code == "" ? "…" : TwFeed.code;
+        font-size: root.large ? 26px : 20px;
+        font-weight: 600;
+        letter-spacing: 2px;
+        color: TwFeed.code-expired ? Theme.c.text-dimmed : Theme.c.text-section;
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        if !TwFeed.code-expired: GhostButton {
+            text: "Copy";
+            enabled: TwFeed.code != "";
+            clicked => {
+                clip.select-all();
+                clip.copy();
+            }
+        }
+        GhostButton {
+            text: "New code";
+            clicked => { TwFeed.connect(); }
+        }
+    }
+}
+
+component ErrorBanner inherits Rectangle {
+    in property <string> text;
+    border-radius: Tok.radius-button;
+    background: Theme.c.status-error-bg;
+    HorizontalLayout {
+        padding: 12px;
+        padding-left: 18px;
+        Text {
+            text: root.text;
+            wrap: word-wrap;
+            color: Theme.c.status-error;
+        }
+    }
+}
+
+// Shown on the Twitch page while no channel is followed and no account is connected.
+export component TwitchFirstRun inherits Rectangle {
+    // Narrow windows: no arrows, and the four cards share the width.
+    property <bool> tight: root.width < 1240px;
+    property <length> card-w: root.tight ? min(211px, (root.width - 40px - 3 * 10px) / 4) : 211px;
+    VerticalLayout {
+        alignment: center;
+        spacing: Tok.space-l;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 64px;
+                height: 64px;
+                border-radius: 32px;
+                background: Theme.c.bg-card;
+                drop-shadow-offset-y: 2px;
+                drop-shadow-blur: 0px;
+                drop-shadow-color: Theme.c.accent-twitch;
+                Image {
+                    source: @image-url("icons/twitch.svg");
+                    width: 30px;
+                    height: 30px;
+                    colorize: Theme.c.accent-twitch;
+                }
+            }
+        }
+        Text {
+            text: TwFeed.account == 0 ? "Register this app with Twitch" : "Bring the channels you follow on Twitch";
+            horizontal-alignment: center;
+            font-size: 24px;
+            color: Theme.c.text-section;
+        }
+        HorizontalLayout {
+            alignment: center;
+            Text {
+                width: min(640px, root.width - 40px);
+                text: TwFeed.account == 0
+                    ? "Twitch asks every app for its own Client ID. Registering is free and takes about 2 minutes, and there is no secret to keep. You do this once."
+                    : "Connect once with a code. The app may read the channels you follow, nothing else, and keeps the login in Windows Credential Manager.";
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                color: Theme.c.text-secondary;
+            }
+        }
+        if TwFeed.error != "": HorizontalLayout {
+            alignment: center;
+            ErrorBanner {
+                width: min(1206px, root.width - 40px);
+                text: TwFeed.error;
+            }
+        }
+        if TwFeed.account == 0: HorizontalLayout {
+            alignment: center;
+            spacing: root.tight ? 10px : 14px;
+            padding-top: 14px;
+            StepCard {
+                width: root.card-w;
+                n: 1;
+                accent: Theme.c.accent-twitch;
+                title: "Open the console";
+                body: "Log in to Twitch if it asks, then press Register Your Application.";
+                Rectangle { vertical-stretch: 1; }
+                Link {
+                    text: "Open dev.twitch.tv";
+                    clicked => { TwFeed.open-console(); }
+                }
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 2;
+                accent: Theme.c.accent-twitch;
+                title: "Register the app";
+                body: "Any name. OAuth Redirect URL: http://localhost. Category: Application Integration. Client Type: Public. Then Create and Manage.";
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 3;
+                accent: Theme.c.accent-twitch;
+                title: "Paste the Client ID";
+                body: "Copy it from the app’s page and paste it here.";
+                flagged: TwFeed.error != "";
+                Rectangle { vertical-stretch: 1; }
+                TextField {
+                    text <=> TwFeed.client-id;
+                    placeholder: "Client ID";
+                    accepted(t) => { TwFeed.save-client-id(t); }
+                }
+                AccentButton {
+                    text: "Save";
+                    accent: Theme.c.accent-twitch;
+                    enabled: TwFeed.client-id != "";
+                    clicked => { TwFeed.save-client-id(TwFeed.client-id); }
+                }
+            }
+        }
+        if TwFeed.account == 1: HorizontalLayout {
+            alignment: center;
+            spacing: root.tight ? 10px : 14px;
+            padding-top: 14px;
+            StepCard {
+                width: root.card-w;
+                n: 1;
+                accent: Theme.c.accent-twitch;
+                title: "Open Twitch activate";
+                body: "Opens in your browser with the code filled in. Log in to Twitch if it asks.";
+                Rectangle { vertical-stretch: 1; }
+                Link {
+                    text: "Open twitch.tv/activate";
+                    clicked => { TwFeed.open-activate(); }
+                }
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 2;
+                accent: Theme.c.accent-twitch;
+                title: "Enter this code";
+                body: "";
+                flagged: TwFeed.code-expired;
+                CodeBlock { }
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 3;
+                accent: Theme.c.accent-twitch;
+                title: "Press Authorize";
+                body: "Twitch shows what the app may read: the channels you follow. Nothing else.";
+            }
+            if !root.tight: Arrow { }
+            StepCard {
+                width: root.card-w;
+                n: 4;
+                accent: Theme.c.accent-twitch;
+                title: "Come back here";
+                body: "This page notices the approval by itself and loads your follows.";
+                Rectangle { vertical-stretch: 1; }
+                Text {
+                    text: TwFeed.wait-label;
+                    font-size: Tok.font-small-size;
+                    color: Theme.c.text-tertiary;
+                }
+            }
+        }
+    }
+}
+
+// Over the grid when channels are followed but the login is gone (logged out, or the 30-day refresh
+// token expired): the code inline, so the cached feed stays visible.
+component LoginBanner inherits Rectangle {
+    border-radius: Tok.radius-card;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    HorizontalLayout {
+        padding: 14px;
+        padding-left: 18px;
+        spacing: Tok.space-l;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 4px;
+            Text {
+                text: TwFeed.error != "" ? TwFeed.error : "Not connected to Twitch. Live status and new broadcasts are paused.";
+                wrap: word-wrap;
+                font-weight: 600;
+                color: TwFeed.error != "" ? Theme.c.status-error : Theme.c.text-section;
+            }
+            if TwFeed.code != "" || TwFeed.code-expired: Text {
+                text: "Enter the code on twitch.tv/activate, then press Authorize. " + TwFeed.wait-label;
+                wrap: word-wrap;
+                color: Theme.c.text-secondary;
+            }
+        }
+        if TwFeed.code != "" || TwFeed.code-expired: CodeBlock { large: false; }
+        VerticalLayout {
+            alignment: center;
+            if TwFeed.code == "" && !TwFeed.code-expired: AccentButton {
+                text: TwFeed.account == 0 ? "Set Client ID in Settings" : "Connect";
+                accent: Theme.c.accent-twitch;
+                enabled: TwFeed.account == 1;
+                clicked => { TwFeed.connect(); }
+            }
+            if TwFeed.code != "": AccentButton {
+                text: "Open twitch.tv/activate";
+                accent: Theme.c.accent-twitch;
+                clicked => { TwFeed.open-activate(); }
+            }
+        }
+    }
+}
+
+component SectionHead inherits HorizontalLayout {
+    in property <TwRow> data;
+    spacing: Tok.space-s;
+    alignment: start;
+    padding-bottom: 12px;
+    if root.data.live: VerticalLayout {
+        alignment: center;
+        Rectangle { width: 8px; height: 8px; border-radius: 4px; background: Theme.c.live-dot; }
+    }
+    Text {
+        text: root.data.header;
+        font-size: Tok.font-card-title-size;
+        font-weight: Tok.font-card-title-weight;
+        color: Theme.c.text-section;
+        vertical-alignment: center;
+    }
+    if root.data.count > 0: VerticalLayout {
+        alignment: center;
+        Rectangle {
+            height: 21px;
+            width: max(21px, n.preferred-width + 18px);
+            border-radius: self.height / 2;
+            background: Theme.c.bg-inset;
+            n := Text { text: root.data.count; font-size: Tok.font-body-size; color: Theme.c.text-tertiary; }
+        }
+    }
+}
+
+component ResultRow inherits Rectangle {
+    in property <ChannelResultData> data;
+    in property <int> index;
+    property <image> avatar: Thumbs.get(root.data.avatar, Thumbs.version);
+    height: 93px;
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: Theme.c.border-subtle;
+    }
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 64px;
+                height: 64px;
+                border-radius: 32px;
+                clip: true;
+                background: Theme.c.bg-thumb-placeholder;
+                border-width: root.data.live ? 2px : 0;
+                border-color: Theme.c.live-dot;
+                if root.avatar.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.avatar;
+                    image-fit: cover;
+                }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.data.name;
+                font-size: Tok.font-card-title-size;
+                font-weight: Tok.font-card-title-weight;
+                color: Theme.c.text-section;
+                overflow: elide;
+            }
+            Text {
+                text: root.data.sub;
+                color: Theme.c.text-secondary;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            if root.data.state == 0: OutlineButton {
+                text: "Add";
+                clicked => { TwFeed.find-toggle(root.index); }
+            }
+            if root.data.state == 1: OutlineButton {
+                text: "Remove";
+                icon: @image-url("icons/close.svg");
+                clicked => { TwFeed.find-toggle(root.index); }
+            }
+            // Followed on Twitch: the follow sync owns it, so there is nothing to undo here.
+            if root.data.state == 2: Rectangle {
+                height: 22px;
+                width: in-feed.preferred-width + 20px;
+                border-radius: self.height / 2;
+                background: Theme.c.status-success-bg;
+                in-feed := Text { text: "✓ Followed on Twitch"; color: Theme.c.status-success; font-size: Tok.font-small-size; }
+            }
+        }
+    }
+}
+
+// Searches Twitch for channels to add (not the feed).
+component FindView inherits VerticalLayout {
+    padding-top: 22px;
+    spacing: 0;
+    HorizontalLayout {
+        spacing: Tok.space-m;
+        Squishy {
+            height: 30px;
+            width: back.preferred-width + 24px;
+            depth: 0.92;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tok.radius-button;
+            background: self.has-hover ? Theme.c.bg-hover : transparent;
+            back := Text { text: "‹  Back to feed"; color: Theme.c.text-body; font-size: Tok.font-body-size; }
+            clicked => { TwFeed.find-close(); }
+        }
+        SearchPill {
+            horizontal-stretch: 1;
+            placeholder: "Search Twitch channels";
+            text <=> TwFeed.find-query;
+            accepted(text) => { TwFeed.find-search(text); }
+        }
+    }
+    Text {
+        height: 48px;
+        text: TwFeed.find-label;
+        vertical-alignment: center;
+        color: Theme.c.text-tertiary;
+        overflow: elide;
+    }
+    Scroller {
+        vertical-stretch: 1;
+        VerticalLayout {
+            alignment: start;
+            for r[i] in TwFeed.results: ResultRow {
+                data: r;
+                index: i;
+            }
+        }
+    }
+}
+
+export component TwitchFeedPage inherits Rectangle {
+    // The player is open above: only the grid.
+    in property <bool> compact;
+    property <length> grid-w: root.width;
+    property <int> cols: max(1, floor((grid-w + Tok.space-gutter) / (270px + Tok.space-gutter)));
+    property <length> card-w: (grid-w - (cols - 1) * Tok.space-gutter) / cols;
+    property <length> card-h: card-w * Tok.size-thumb-height / Tok.size-feed-card-width + 15px + 19px + 6px
+        + 2 * 1.35 * Tok.font-video-title-size;
+    init => { TwFeed.columns = cols; TwFeed.columns-changed(); }
+    changed cols => { TwFeed.columns = cols; TwFeed.columns-changed(); }
+    // Nothing followed and no login: channels can still be watched by name, with a prompt to log in.
+    property <bool> guest: TwFeed.channel-count == 0 && TwFeed.account != 2;
+    // The login steps, opened from that prompt.
+    property <bool> first-run: TwFeed.steps && TwFeed.account != 2 && !root.compact;
+    property <int> account: TwFeed.account;
+    changed account => {
+        if self.account == 2 {
+            TwFeed.steps = false;
+        }
+    }
+
+    if !root.first-run && !TwFeed.finding: VerticalLayout {
+        padding-top: root.compact ? 0 : 22px;
+        // Logged in it searches live streams; without a login it opens one channel by name (yt-dlp).
+        if !root.compact: SearchPill {
+            placeholder: TwFeed.account == 2 ? "Search live on Twitch" : "Watch a Twitch channel: name or link";
+            text <=> TwFeed.query;
+            accepted(text) => { TwFeed.search(text); }
+            cleared => { TwFeed.search(""); }
+        }
+        if root.guest && !TwFeed.search-mode && !root.compact: VerticalLayout {
+            padding-top: 16px;
+            padding-bottom: 16px;
+            SetupPrompt {
+                text: "Connect Twitch to search live channels, see who’s live, and keep a feed of the channels you follow.";
+                button: "Connect";
+                accent: Theme.c.accent-twitch;
+                clicked => {
+                    TwFeed.steps = true;
+                    if TwFeed.account == 1 {
+                        TwFeed.connect();
+                    }
+                }
+            }
+        }
+        if TwFeed.account != 2 && !root.guest && !root.compact: LoginBanner { }
+        if TwFeed.search-mode && !root.compact: HorizontalLayout {
+            padding-top: 16px;
+            padding-bottom: 16px;
+            spacing: Tok.space-m;
+            BackLink {
+                text: root.guest ? "Back" : "Back to feed";
+                clicked => { TwFeed.search(""); }
+            }
+            Text {
+                text: TwFeed.results-label;
+                color: Theme.c.text-tertiary;
+                font-size: Tok.font-body-size;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if !TwFeed.search-mode && !root.compact && !root.guest: HorizontalLayout {
+            padding-top: 16px;
+            padding-bottom: 16px;
+            spacing: Tok.space-s;
+            Chip { text: "All"; on: TwFeed.chip == 0; clicked => { TwFeed.set-chip(0); } }
+            Chip { text: "Live"; count: TwFeed.live-count; on: TwFeed.chip == 1; clicked => { TwFeed.set-chip(1); } }
+            Chip { text: "Unwatched"; count: TwFeed.unseen; on: TwFeed.chip == 2; clicked => { TwFeed.set-chip(2); } }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: TwFeed.updated;
+                color: Theme.c.text-tertiary;
+                font-size: Tok.font-body-size;
+                vertical-alignment: center;
+            }
+            Squishy {
+                width: 36px;
+                height: 30px;
+                depth: 0.85;
+                enabled: !TwFeed.refreshing && TwFeed.account == 2;
+                border-radius: Tok.radius-button;
+                background: self.has-hover ? Theme.c.bg-hover : transparent;
+                Image {
+                    source: @image-url("icons/refresh.svg");
+                    width: 20px;
+                    height: 20px;
+                    colorize: TwFeed.refreshing || TwFeed.account != 2 ? Theme.c.text-dimmed : Theme.c.text-body;
+                }
+                clicked => { TwFeed.refresh(); }
+            }
+            // Searching needs a token, so only once connected.
+            if TwFeed.account == 2: OutlineButton {
+                y: (parent.height - self.height) / 2;
+                text: "Find channels";
+                clicked => { TwFeed.find-open(); }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            grid := Scroller {
+                visible: TwFeed.empty-title == "";
+                VerticalLayout {
+                    alignment: start;
+                    for row in TwFeed.rows: VerticalLayout {
+                        if row.header != "": SectionHead { data: row; }
+                        // Card rows away from the view are empty boxes, so only cards near it exist.
+                        if row.header == "": slot := Rectangle {
+                            height: root.card-h + Tok.space-grid-row-gap;
+                            if parent.y + slot.height >= grid.offset - grid.height && parent.y <= grid.offset + 2 * grid.height: HorizontalLayout {
+                                padding-bottom: Tok.space-grid-row-gap;
+                                spacing: Tok.space-gutter;
+                                alignment: start;
+                                for card in row.cards: FeedCard {
+                                    width: root.card-w;
+                                    data: card;
+                                    playing: card.id == TwFeed.playing;
+                                    playing-from: Theme.c.selected-twitch-from;
+                                    playing-to: Theme.c.selected-twitch-to;
+                                    open(id) => { TwFeed.open(id); }
+                                    // No preload for cards passing under the pointer while the grid scrolls.
+                                    hover(id, on) => { TwFeed.hover(id, on && !grid.moving); }
+                                    toggle-seen(id) => { TwFeed.toggle-seen(id); }
+                                }
+                            }
+                        }
+                    }
+                }
+                changed offset => {
+                    if self.offset + 2 * self.height >= self.content-height {
+                        TwFeed.load-more();
+                    }
+                }
+            }
+            if TwFeed.empty-title != "": VerticalLayout {
+                alignment: start;
+                padding-top: 110px;
+                spacing: Tok.space-s;
+                Text {
+                    text: TwFeed.empty-title;
+                    horizontal-alignment: center;
+                    font-size: Tok.font-card-title-size;
+                    font-weight: Tok.font-card-title-weight;
+                    color: Theme.c.text-section;
+                }
+                Text {
+                    text: TwFeed.empty-body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    color: Theme.c.text-secondary;
+                }
+            }
+        }
+    }
+    if root.first-run && !TwFeed.finding: TwitchFirstRun { }
+    // After the steps, so it is drawn on top of them.
+    if root.first-run && !TwFeed.finding: BackLink {
+        x: 0;
+        y: 22px;
+        text: "Back";
+        clicked => { TwFeed.steps = false; }
+    }
+    if TwFeed.finding: FindView { }
+}

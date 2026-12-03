@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Player states</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* Player view: a UI-owned dark strip (title bar, y 0–58) + the native mpv surface (y 58–623). Nothing is drawn over the surface. */
+  .player-main { padding: 0; }
+  .player { height: var(--size-playerHeight); background: var(--player-bg); border-top-right-radius: var(--radius-window); position: relative; flex: none; }
+  .player .titlebar.on-dark { inset: 0 var(--space-pageRight) auto var(--space-pageLeft); }
+  .surface { position: absolute; left: 0; right: 0; top: var(--size-titleBar); bottom: 0; }
+  /* mockup-only annotation of the native surface bounds */
+  .surface.mpv { outline: 1px dashed rgba(255,255,255,.18); outline-offset: -6px; }
+  .surface .note { position: absolute; left: 14px; bottom: 12px; color: var(--text-dimmed); font-size: var(--font-small-size); }
+  .surface .mpv-osc { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 87px; height: 87px; border-radius: var(--radius-pill);
+    background: var(--player-playCircle); display: grid; place-items: center; opacity: .55; }
+  .surface .mpv-osc .ic { width: 43px; height: 43px; }
+  .surface .mpv-fs { position: absolute; right: 54px; bottom: 20px; width: 32px; height: 32px; color: var(--player-chrome); opacity: .55; }
+  .surface.ui { display: grid; place-items: center; text-align: center; color: var(--text-onDark); }
+  .surface.ui .box { display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 460px; }
+  .surface.ui h3 { font-size: var(--font-section-size); font-weight: 400; }
+  .surface.ui p { color: var(--text-dimmed); }
+  .surface.ui .btn.secondary { background: var(--player-playCircle); color: var(--text-onDark); box-shadow: none; }
+  .surface.ui .btn.ghost { color: var(--text-onDark); }
+  .steps { display: flex; flex-direction: column; gap: 6px; text-align: left; color: var(--text-dimmed); font-size: var(--font-body-size); }
+  .steps .ok { color: var(--text-onDark); }
+  .steps .ic { width: 16px; height: 16px; }
+
+  /* Now-playing row: lives on the light page, between the video and the grid (Figma gap y 623–666) */
+  .np { display: flex; align-items: center; gap: var(--space-l); padding: 12px var(--space-pageRight) 0 var(--space-pageLeft); height: 60px; flex: none; }
+  .np .t { font-weight: 600; color: var(--text-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 640px; }
+  .np .c { color: var(--text-secondary); white-space: nowrap; }
+  .np .right { margin-left: auto; display: flex; gap: var(--space-s); align-items: center; }
+  .np .q-wrap { position: relative; }
+  .qmenu { position: absolute; right: 0; top: 42px; z-index: 4; width: 200px; }
+  .qmenu button .ic { margin-left: auto; color: var(--accent-twitch); }
+  .below { padding: 4px var(--space-pageRight) 0 var(--space-pageLeft); overflow: hidden; flex: 1; }
+
+  /* mini player (playback continues when another page is opened) */
+  .mini { position: absolute; right: 24px; bottom: 24px; width: 352px; background: var(--player-bg); border-radius: var(--radius-card); overflow: hidden;
+    box-shadow: var(--shadow-popover); z-index: 6; }
+  .mini .vid { height: 198px; position: relative; }
+  .mini .bar { display: flex; align-items: center; gap: 8px; padding: 8px 8px 8px 12px; color: var(--text-onDark); }
+  .mini .bar .t { flex: 1; font-size: var(--font-small-size); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini .bar button { width: 30px; height: 30px; border-radius: var(--radius-inset); display: grid; place-items: center; color: var(--text-onDark); }
+  .mini .bar button:hover { background: var(--player-playCircle); }
+  .mini .bar .ic { width: 18px; height: 18px; }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Player view</h1>
+<p class="sheet-note">mpv owns the video rectangle and draws its own controls (play, seek, volume, fullscreen, tracks). The UI owns only the dark title strip (Back, page title, window controls), the now-playing row with the <b>quality dropdown under the video</b>, and the grid. Dashed outline = native mpv surface bounds (mockup annotation only). <b>Back</b> stops playback and returns to the full grid at the same scroll position. Opening another page keeps playing in a docked mini player (frame E).</p>
+
+<div class="state-label">A · YouTube playing (selected card: 1px blue→red gradient; others dimmed)</div>
+<div class="frame" data-page="youtube" data-title="YouTube Feed" data-player="youtube" data-no-titlebar>
+  <div class="main player-main">
+    <div class="player"><div class="tb"></div>
+      <div class="surface mpv"><div class="mpv-osc" style="color:var(--accent-youtube)"><i data-icon="play"></i></div><svg class="ic mpv-fs"><use href="#i-fullscreen"/></svg>
+        <span class="note">mpv surface · mpv draws its own on-screen controls</span></div></div>
+    <div class="np"><span class="t">What Happens If You Fall Into a Black Hole?</span><span class="c">Kurzgesagt – In a Nutshell</span>
+      <div class="right"><span class="muted">Quality</span><div class="dropdown">1080p<i data-icon="chevronDown"></i></div><button class="icon-btn flat" aria-label="More"><i data-icon="more"></i></button></div></div>
+    <div class="below"><div class="feed-grid" data-grid="yt"></div></div>
+  </div>
+</div>
+
+<div class="state-label">B · Loading: resolving the stream (UI-owned panel until mpv has a first frame; static, no spinner loop)</div>
+<div class="frame" data-page="youtube" data-title="YouTube Feed" data-player="youtube" data-no-titlebar>
+  <div class="main player-main">
+    <div class="player"><div class="tb"></div>
+      <div class="surface ui"><div class="box">
+        <h3>Getting the stream…</h3>
+        <div class="steps"><span class="ok">✓ Found video</span><span class="ok">✓ Resolved formats with yt-dlp</span><span>· Starting mpv at 1080p</span></div>
+        <button class="btn ghost small">Cancel</button></div></div></div>
+    <div class="np"><span class="t">Every Japanese Particle Explained in One Video (は, が, を, に, で, へ, と, も, の, や, から, まで, より) — the complete beginner-to-intermediate guide</span>
+      <div class="right"><span class="muted">Quality</span><div class="dropdown" style="opacity:.5">1080p<i data-icon="chevronDown"></i></div></div></div>
+    <div class="below"><div class="feed-grid" data-grid="yt1"></div></div>
+  </div>
+</div>
+
+<div class="state-label">C · Error: stream could not be played</div>
+<div class="frame" data-page="youtube" data-title="YouTube Feed" data-player="youtube" data-no-titlebar>
+  <div class="main player-main">
+    <div class="player"><div class="tb"></div>
+      <div class="surface ui"><div class="box">
+        <span style="color:var(--accent-youtube-onDark)"><i data-icon="error" style="width:36px;height:36px"></i></span>
+        <h3>Couldn’t play this video</h3>
+        <p>yt-dlp reported: “This video is age-restricted and needs a signed-in session.” Updating yt-dlp sometimes fixes playback errors.</p>
+        <div style="display:flex;gap:8px"><button class="btn">Retry</button><button class="btn secondary">Try 720p</button><button class="btn secondary"><i data-icon="link"></i>Open in browser</button></div>
+        <button class="btn ghost small">Copy error details</button></div></div></div>
+    <div class="np"><span class="t">Crushing a Diamond with a 150-ton Press</span><span class="c">Hydraulic Press Channel</span>
+      <div class="right"><span class="muted">Quality</span><div class="dropdown">1080p<i data-icon="chevronDown"></i></div></div></div>
+    <div class="below"><div class="feed-grid" data-grid="yt2"></div></div>
+  </div>
+</div>
+
+<div class="state-label">D · Twitch live, quality dropdown open (menu opens downward over the grid: a popup over the native mpv surface would be hidden by it)</div>
+<div class="frame" data-page="twitch" data-title="Twitch Feed" data-player="twitch" data-no-titlebar>
+  <div class="main player-main">
+    <div class="player"><div class="tb"></div>
+      <div class="surface mpv"><div class="mpv-osc" style="color:var(--accent-twitch-onDark)"><i data-icon="play"></i></div><svg class="ic mpv-fs"><use href="#i-fullscreen"/></svg>
+        <span class="note">mpv surface</span></div></div>
+    <div class="np"><span class="badge static">Live <span class="dot"></span> 1.2k</span><span class="t">日本語で雑談 — slow Japanese chat for learners | !anki !discord</span><span class="c">japanesewithkaname</span>
+      <div class="right"><span class="muted">Quality</span>
+        <div class="q-wrap"><div class="dropdown is-focus">720p60<i data-icon="chevronDown"></i></div>
+          <div class="menu qmenu" role="listbox"><button>Source (1080p60)</button><button class="hover">720p60<i data-icon="check"></i></button><button>480p</button><button>360p</button><hr><button>Audio only</button></div></div></div></div>
+    <div class="below"><div class="feed-grid" data-grid="tw"></div></div>
+  </div>
+</div>
+
+<div class="state-label">E · Another page opened while playing → docked mini player (native mpv surface resized; UI bar under it)</div>
+<div class="frame" data-page="home" data-title="Daily Feed" data-modules="home,youtube,twitch,workouts">
+  <div class="main">
+    <div style="display:grid;grid-template-columns:805px 313px;justify-content:space-between;padding-top:23px">
+      <section class="card" style="height:399px"><div class="card-head"><h2 class="card-title">Today’s Tasks</h2><span class="count">5</span></div>
+        <div class="hscroll"><div class="row" id="miniTasks"></div><div class="scrollbar"><i style="--w:30%"></i></div></div></section>
+      <div style="padding-top:23px"><div data-mk="calendar"></div></div>
+    </div>
+    <div class="mini"><div class="vid"><div class="surface mpv" style="top:0"><span class="note">mpv</span></div></div>
+      <div class="bar"><span class="badge static" style="height:20px">Live <span class="dot"></span></span><span class="t">japanesewithkaname · 日本語で雑談 — slow Japanese chat</span>
+        <button aria-label="Return to player"><svg class="ic" style="transform:scaleX(-1)"><use href="#i-back"/></svg></button><button aria-label="Stop and close"><i data-icon="close"></i></button></div></div>
+    <p class="muted" style="position:absolute;left:34px;bottom:24px;max-width:700px">While the mini player is docked, the companion slot is hidden so they never overlap. Closing the mini player stops mpv and frees it.</p>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  // Build the dark title strip inside each player (shell skips frames with data-no-titlebar)
+  document.querySelectorAll('.frame[data-player]').forEach(f => {
+    const p = f.dataset.player;
+    f.querySelector('.tb').outerHTML = `<header class="titlebar on-dark"><button class="back-btn">${icon('back')}<span>Back</span></button>
+      <h1 class="page-title" style="color:var(--accent-${p}-onDark)">${f.dataset.title}</h1>
+      <div class="win"><span class="w min"></span><span class="w max"></span><span class="w close"></span></div></header>`;
+  });
+  const grid = (list, plat, sel) => list.slice(0, 4).map((v, i) => MK.feedCard(v, { platform: plat, state: i === sel ? 'selected' : 'dimmed' })).join('');
+  document.querySelector('[data-grid="yt"]').innerHTML = grid(FX.youtube, 'yt', 0);
+  document.querySelector('[data-grid="yt1"]').innerHTML = grid(FX.youtube, 'yt', 1);
+  document.querySelector('[data-grid="yt2"]').innerHTML = grid([FX.youtube[8], ...FX.youtube], 'yt', 0);
+  document.querySelector('[data-grid="tw"]').innerHTML = grid([FX.twitch[1], FX.twitch[0], FX.twitch[2], FX.twitch[3]], 'tw', 0);
+  document.getElementById('miniTasks').innerHTML = FX.tasks.slice(0, 3).map(t => MK.task(t)).join('');
+</script>
+</body>
+</html>

@@ -1,0 +1,156 @@
+// Scrolling without scroll bars: wheel notches and drag releases set the content gliding, and friction
+// brings it to rest. Every page with more content than room uses these instead of ScrollView / ListView.
+// Long lists stay cheap by building only the rows near the view (`Scroller.offset` + `height`).
+
+// Momentum for one scroll offset. Ticks once per frame only while gliding.
+export component Glide {
+    // Largest offset (content size minus view size).
+    in property <length> limit;
+    in-out property <length> offset;
+    out property <bool> gliding: root.velocity != 0;
+    out property <bool> dragging;
+    // Friction per second: a glide covers velocity / friction in total.
+    property <float> friction: 5.5;
+    // px per second.
+    property <float> velocity;
+    property <duration> last;
+    property <bool> fresh;
+    property <length> grab-offset;
+    property <length> last-drag;
+    property <duration> last-move;
+    property <duration> clock: root.gliding ? animation-tick() : 0ms;
+    changed clock => { root.step(); }
+    changed limit => { root.offset = clamp(root.offset, 0px, max(0px, root.limit)); }
+
+    function step() {
+        if !root.gliding { return; }
+        if root.fresh {
+            root.fresh = false;
+            root.last = root.clock;
+            return;
+        }
+        let dt = clamp((root.clock - root.last) / 1s, 0, 0.05);
+        root.last = root.clock;
+        let decay = exp(-root.friction * dt);
+        let next = root.offset + (root.velocity / root.friction * (1 - decay)) * 1px;
+        root.velocity = root.velocity * decay;
+        if next <= 0px || next >= root.limit {
+            root.velocity = 0;
+        }
+        root.offset = clamp(next, 0px, max(0px, root.limit));
+        if abs(root.velocity) < 6 { root.velocity = 0; }
+    }
+
+    // A wheel step: adds speed so the glide goes `d` further than it would have.
+    public function push(d: length) {
+        // Reversing direction stops the old glide first, so the wheel feels direct.
+        if root.velocity * (d / 1px) < 0 { root.velocity = 0; }
+        if !root.gliding { root.fresh = true; }
+        root.velocity = clamp(root.velocity + d / 1px * root.friction, -12000, 12000);
+    }
+    // Whether a push of `d` can move at all (so a wheel at the end goes on to an outer scroller).
+    public pure function can-push(d: length) -> bool {
+        root.limit > 0px && ((d < 0px && root.offset > 0px) || (d > 0px && root.offset < root.limit))
+    }
+    // Drag: `d` is the pointer's travel since the press, along the axis, in content direction.
+    public function drag(d: length) {
+        if !root.dragging {
+            root.dragging = true;
+            root.velocity = 0;
+            root.grab-offset = root.offset;
+            root.last-drag = d;
+            root.last-move = animation-tick();
+            root.held = 0;
+        }
+        let now = animation-tick();
+        let dt = (now - root.last-move) / 1s;
+        if dt > 0.004 {
+            let v = (d - root.last-drag) / 1px / dt;
+            root.held = root.held * 0.4 + v * 0.6;
+            root.last-drag = d;
+            root.last-move = now;
+        }
+        root.offset = clamp(root.grab-offset + d, 0px, max(0px, root.limit));
+    }
+    property <float> held;
+    // Let go: carries on at the drag's speed unless the pointer had stopped.
+    public function release() {
+        if !root.dragging { return; }
+        root.dragging = false;
+        if (animation-tick() - root.last-move) < 90ms && abs(root.held) > 60 {
+            root.fresh = true;
+            root.velocity = clamp(root.held, -9000, 9000);
+        }
+    }
+    public function stop() { root.velocity = 0; }
+}
+
+// Vertical scroll area. Put one layout (or several, top to bottom) inside, as with ScrollView.
+export component Scroller inherits Rectangle {
+    out property <length> offset: glide.offset;
+    out property <length> content-height: inner.preferred-height;
+    out property <bool> dragging: glide.dragging;
+    // Dragged or gliding: content slides under a still pointer, so its hovers are not the user's.
+    out property <bool> moving: glide.dragging || glide.gliding;
+    public function scroll-to(o: length) {
+        glide.stop();
+        glide.offset = clamp(o, 0px, max(0px, inner.preferred-height - root.height));
+    }
+    clip: true;
+    glide := Glide { limit: max(0px, inner.preferred-height - root.height); }
+    SwipeGestureHandler {
+        handle-swipe-up: glide.limit > 0;
+        handle-swipe-down: glide.limit > 0;
+        moved => { glide.drag(self.pressed-position.y - self.current-position.y); }
+        swiped => { glide.release(); }
+        cancelled => { glide.release(); }
+        TouchArea {
+            // Wheel up (positive delta) scrolls back.
+            scroll-event(e) => {
+                let d = -e.delta-y * 1.6;
+                if e.delta-y == 0 || !glide.can-push(d) { return reject; }
+                glide.push(d);
+                accept
+            }
+            inner := VerticalLayout {
+                // Whole physical pixels, so text drawn turned (diary spines) stays sharp after a scroll.
+                y: -round(glide.offset / 1phx) * 1phx;
+                height: max(root.height, self.preferred-height);
+                @children
+            }
+        }
+    }
+}
+
+// Horizontal scroll area (the diary shelves). Plain wheel is left to the page; horizontal wheel or
+// Shift + wheel scroll it.
+export component HScroller inherits Rectangle {
+    out property <length> offset: glide.offset;
+    out property <length> content-width: inner.preferred-width;
+    out property <bool> dragging: glide.dragging;
+    out property <bool> gliding: glide.gliding;
+    clip: true;
+    glide := Glide { limit: max(0px, inner.preferred-width - root.width); }
+    SwipeGestureHandler {
+        handle-swipe-left: glide.limit > 0;
+        handle-swipe-right: glide.limit > 0;
+        moved => { glide.drag(self.pressed-position.x - self.current-position.x); }
+        swiped => { glide.release(); }
+        cancelled => { glide.release(); }
+        TouchArea {
+            mouse-cursor: glide.limit > 0 ? (glide.dragging ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
+            scroll-event(e) => {
+                let raw = e.delta-x != 0 ? e.delta-x : (e.modifiers.shift ? e.delta-y : 0);
+                let d = -raw * 1.6;
+                if raw == 0 || !glide.can-push(d) { return reject; }
+                glide.push(d);
+                accept
+            }
+            inner := HorizontalLayout {
+                x: -round(glide.offset / 1phx) * 1phx;
+                width: max(root.width, self.preferred-width);
+                @children
+            }
+        }
+    }
+}

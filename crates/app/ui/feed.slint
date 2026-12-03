@@ -1,0 +1,681 @@
+// The YouTube feed page (Figma "YouTube / Feed"): search pill, filter chips, a card grid and the Channels
+// Filter panel. Rust (src/feed_view.rs) owns the data and paging; the grid is a Scroller of card rows, and
+// only rows near the view hold cards. The search pill searches YouTube itself (yt-dlp), and its
+// results replace the feed in the same grid until "Back to feed".
+import { Scroller } from "scroll.slint";
+import { Theme, Tok } from "tokens.slint";
+import { Squishy, OutlineButton, BackLink } from "common.slint";
+import { YouTubeFirstRun, SetupPrompt } from "import.slint";
+import { YtAdd, AddChannelBar } from "add_channel.slint";
+
+export struct FeedCardData {
+    id: int,
+    title: string,
+    channel: string,
+    // "2 hours ago" in the feed, "347K views" in search results (yt-dlp gives no dates there)
+    when: string,
+    // "12:32", or empty when the source does not say (YouTube RSS never does)
+    duration: string,
+    seen: bool,
+    // What `Thumbs.get` loads: a YouTube video id, or an image URL (Twitch).
+    thumb-id: string,
+    // A live stream: the "Live ● 18.4k" badge replaces the duration, and there is no watched state.
+    live: bool,
+    viewers: string,
+}
+
+// Thumbnails for every feed page (src/thumb_view.rs). Only existing cards call `get`, so only visible ones
+// load. It returns an empty image until the file is ready; Rust then bumps `version` and the cards ask again.
+export global Thumbs {
+    pure callback get(string, int) -> image;
+    in-out property <int> version;
+    // Not a UI action: the download threads report back through it.
+    callback ready(string, string);
+}
+
+export struct FeedRow {
+    cards: [FeedCardData],
+}
+
+export struct ChannelRowData {
+    // External channel id; empty for the "All channels" row.
+    id: string,
+    name: string,
+    // First letter, drawn on the avatar placeholder until the avatar image has loaded.
+    initial: string,
+    // Avatar image URL for `Thumbs.get`; empty until fetched.
+    avatar: string,
+    // "2 new", or empty
+    sub: string,
+}
+
+// Everything the page shows and every action it reports, in one place so Rust drives it as a unit.
+export global YtFeed {
+    in property <[FeedRow]> rows;
+    in property <[ChannelRowData]> channels;
+    in property <string> selected-channel;
+    // 0 all, 1 unwatched
+    in property <int> chip;
+    in property <bool> hide-shorts;
+    in property <int> unseen;
+    in property <int> channel-count;
+    in property <string> updated;
+    in property <bool> refreshing;
+    // The running check, for the setup wizard's sync step: channels done and in total.
+    in property <int> sync-done;
+    in property <int> sync-total;
+    // Shown instead of the grid when it is empty.
+    in property <string> empty-title;
+    in property <string> empty-body;
+    // Cards per row; the page sets it from its width, Rust regroups the rows when it changes.
+    in-out property <int> columns: 3;
+    // The search pill's text. Rust clears it on "Back to feed".
+    in-out property <string> query;
+    // True while the grid shows YouTube search results instead of the feed.
+    in property <bool> results;
+    // The import steps, opened from the prompt above the page while no channel is followed.
+    in-out property <bool> steps;
+    // "24 videos on YouTube", "Searching YouTube…" or an error, shown in place of the chips.
+    in property <string> results-label;
+    // The card whose video is open in the player (a store id, or a result index while searching), or -1.
+    in property <int> playing: -1;
+    // The newest uploads for the home page's fallback list (home_feeds.slint), whatever the page's filters.
+    in property <[FeedCardData]> latest;
+    // Plays one of them (a store id even while the page shows search results).
+    callback open-latest(int);
+    // Enter in the pill searches YouTube; an empty query returns to the feed.
+    callback search(string);
+    callback set-chip(int);
+    callback toggle-shorts();
+    callback select-channel(string);
+    // The channel row asking "Remove?" (an external id), or empty. Remove asks first; the row confirms in place.
+    in-out property <string> removing;
+    callback remove-channel(string);
+    callback open(int);
+    // The pointer rests on a card or left it, so its video can preload.
+    callback hover(int, bool);
+    callback toggle-seen(int);
+    callback refresh();
+    callback load-more();
+    // The grid stopped scrolling with these rows (first, last) on screen: their videos resolve ahead.
+    callback rows-shown(int, int);
+    callback columns-changed();
+    // Not UI actions: background work reports back through these (src/feed_view.rs).
+    callback polled(int, int);
+    callback avatars-ready();
+    callback search-finished(int);
+}
+
+export component Chip inherits Squishy {
+    in property <string> text;
+    in property <int> count: -1;
+    in property <bool> on;
+    height: 30px;
+    width: label.preferred-width + 28px;
+    depth: 0.92;
+    border-radius: self.height / 2;
+    border-width: on ? 0 : 1px;
+    border-color: Theme.c.border-subtle;
+    background: on ? Theme.c.text-section : self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    label := Text {
+        text: root.count >= 0 ? "\{root.text}  \{root.count}" : root.text;
+        color: root.on ? Theme.c.bg-card : Theme.c.text-body;
+        font-size: Tok.font-body-size;
+    }
+}
+
+export component SearchPill inherits Rectangle {
+    in property <string> placeholder: "Search YouTube";
+    in-out property <string> text <=> input.text;
+    callback accepted(string);
+    callback cleared();
+    height: Tok.size-search-height;
+    border-radius: self.height / 2;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.c.border-focus : Theme.c.border-card;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    HorizontalLayout {
+        padding-left: 31px;
+        padding-right: 24px;
+        spacing: Tok.space-m;
+        Rectangle {
+            horizontal-stretch: 1;
+            Text {
+                x: 0;
+                visible: input.text == "";
+                text: root.placeholder;
+                font-size: Tok.font-page-title-size;
+                color: Theme.c.text-placeholder;
+            }
+            input := TextInput {
+                font-size: Tok.font-page-title-size;
+                color: Theme.c.text-primary;
+                vertical-alignment: center;
+                single-line: true;
+                // Searching YouTube takes seconds, so it runs on Enter rather than per keystroke.
+                accepted => { root.accepted(self.text); }
+                edited => {
+                    if self.text == "" { root.cleared(); }
+                }
+            }
+        }
+        Image {
+            y: (parent.height - self.height) / 2;
+            source: @image-url("icons/search.svg");
+            width: 22px;
+            height: 22px;
+            colorize: Theme.c.text-placeholder;
+        }
+    }
+}
+
+// One video card. Each feed page wires the callbacks to its own global.
+export component FeedCard inherits Rectangle {
+    in property <FeedCardData> data;
+    // Its video is open in the player.
+    in property <bool> playing;
+    // Search results and live streams have no watched state.
+    in property <bool> can-check: !root.data.live;
+    in property <color> playing-from: Theme.c.selected-youtube-from;
+    in property <color> playing-to: Theme.c.selected-youtube-to;
+    callback open(int);
+    callback hover(int, bool);
+    callback toggle-seen(int);
+    property <length> thumb-h: self.width * Tok.size-thumb-height / Tok.size-feed-card-width;
+    // The whole card opens the video; the check on the thumbnail only toggles watched.
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(root.data.id); }
+    }
+    property <image> thumb: Thumbs.get(root.data.thumb-id, Thumbs.version);
+    property <bool> hovered: ta.has-hover || check.has-hover;
+    changed hovered => { root.hover(root.data.id, self.hovered); }
+    Rectangle {
+        y: 0;
+        height: root.thumb-h;
+        border-radius: Tok.radius-thumb;
+        clip: true;
+        background: ta.has-hover || check.has-hover ? Theme.c.bg-thumb-selected : Theme.c.bg-thumb-placeholder;
+        opacity: root.data.seen ? 0.62 : 1;
+        animate background { duration: Tok.motion-fast; }
+        if root.thumb.width > 0: Image {
+            width: 100%;
+            height: 100%;
+            source: root.thumb;
+            image-fit: cover;
+        }
+        // Hover darkens the picture slightly, like the mockup's brightness(.96).
+        Rectangle {
+            background: #000;
+            opacity: ta.has-hover || check.has-hover ? 0.05 : 0;
+            animate opacity { duration: Tok.motion-fast; }
+        }
+    }
+    // The video open in the player: a thin blue-to-red outline (mockup player.html A).
+    if root.playing: Rectangle {
+        y: 0;
+        height: root.thumb-h;
+        border-radius: Tok.radius-thumb;
+        border-width: 1.5px;
+        border-color: @linear-gradient(135deg, root.playing-from 0%, root.playing-to 100%);
+    }
+    if root.data.live: Rectangle {
+        x: parent.width - self.width - 9px;
+        y: 9px;
+        height: 22px;
+        width: live-row.preferred-width;
+        border-radius: Tok.radius-badge;
+        background: Theme.c.bg-badge;
+        live-row := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 8px;
+            spacing: 5px;
+            Text { text: "Live"; color: Theme.c.text-body; font-size: Tok.font-body-size; vertical-alignment: center; }
+            VerticalLayout {
+                alignment: center;
+                Rectangle { width: 7px; height: 7px; border-radius: 3.5px; background: Theme.c.live-dot; }
+            }
+            // Empty when the count is unknown (a channel opened without a Twitch login).
+            if root.data.viewers != "": Text { text: root.data.viewers; color: Theme.c.text-body; font-size: Tok.font-body-size; vertical-alignment: center; }
+        }
+    }
+    if !root.data.live && root.data.duration != "": Rectangle {
+        x: parent.width - self.width - 9px;
+        y: 9px;
+        height: 22px;
+        width: dur.preferred-width + 16px;
+        border-radius: Tok.radius-badge;
+        background: Theme.c.bg-badge;
+        dur := Text { text: root.data.duration; color: Theme.c.text-body; font-size: Tok.font-body-size; }
+    }
+    check := Squishy {
+        x: 12px;
+        y: 12px;
+        width: 30px;
+        height: 30px;
+        depth: 0.8;
+        visible: root.can-check;
+        // Visible on hover, or always once watched so the state is readable at a glance.
+        opacity: ta.has-hover || self.has-hover || root.data.seen ? 1 : 0;
+        border-radius: 15px;
+        background: root.data.seen ? Theme.c.text-section : Theme.c.bg-badge;
+        animate opacity { duration: Tok.motion-fast; }
+        Image {
+            source: @image-url("icons/check.svg");
+            width: 18px;
+            height: 18px;
+            colorize: root.data.seen ? Theme.c.bg-card : Theme.c.text-body;
+        }
+        clicked => { root.toggle-seen(root.data.id); }
+    }
+    VerticalLayout {
+        y: root.thumb-h + 15px;
+        height: root.height - self.y;
+        spacing: 6px;
+        alignment: start;
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            Text {
+                text: root.data.channel;
+                font-size: Tok.font-meta-size;
+                font-weight: Tok.font-meta-weight;
+                color: Theme.c.text-tertiary;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            Text {
+                text: root.data.when;
+                font-size: Tok.font-meta-size;
+                font-weight: Tok.font-meta-weight;
+                color: Theme.c.text-tertiary;
+                horizontal-stretch: 0;
+            }
+        }
+        // A fixed two-line box: elide only cuts a wrapped title when its height is bounded, and the clip
+        // hides the top of a third line when a fallback font (CJK) has taller lines than Segoe UI.
+        Rectangle {
+            height: 2 * 1.35 * Tok.font-video-title-size;
+            clip: true;
+            Text {
+                y: 0;
+                width: parent.width;
+                height: parent.height;
+                text: root.data.title;
+                font-size: Tok.font-video-title-size;
+                font-weight: Tok.font-video-title-weight;
+                color: root.data.seen ? Theme.c.text-secondary : Theme.c.text-section;
+                wrap: word-wrap;
+                overflow: elide;
+                vertical-alignment: top;
+            }
+        }
+    }
+}
+
+// A small text button inside a channel row.
+component RowButton inherits Squishy {
+    in property <string> text;
+    in property <bool> danger;
+    height: 26px;
+    width: label.preferred-width + 16px;
+    depth: 0.92;
+    border-radius: Tok.radius-button;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    label := Text {
+        text: root.text;
+        color: root.danger ? Theme.c.status-error : Theme.c.text-secondary;
+        font-size: Tok.font-small-size;
+    }
+}
+
+component ChannelRow inherits Rectangle {
+    in property <ChannelRowData> data;
+    in property <bool> selected;
+    property <image> avatar: Thumbs.get(root.data.avatar, Thumbs.version);
+    property <bool> asking: root.data.id != "" && YtFeed.removing == root.data.id;
+    height: Tok.size-channel-row;
+    background: selected ? Theme.c.bg-row-selected : ta.has-hover ? Theme.c.bg-hover : transparent;
+    animate background { duration: Tok.motion-fast; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            YtFeed.removing = "";
+            YtFeed.select-channel(root.data.id);
+        }
+    }
+    Rectangle {
+        x: 0;
+        width: 1px;
+        visible: root.selected;
+        background: Theme.c.accent-youtube;
+    }
+    HorizontalLayout {
+        padding-left: root.selected ? 12px : 0;
+        padding-right: 12px;
+        spacing: 16px;
+        animate padding-left { duration: Tok.motion-base; easing: ease-out; }
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: Tok.size-channel-avatar;
+                height: Tok.size-channel-avatar;
+                border-radius: self.width / 2;
+                clip: true;
+                background: root.data.id == "" ? Theme.c.bg-inset : Theme.c.bg-thumb-placeholder;
+                if root.data.id == "": Image {
+                    source: @image-url("icons/youtube.svg");
+                    width: 22px;
+                    height: 22px;
+                    colorize: Theme.c.text-secondary;
+                }
+                if root.data.id != "" && root.avatar.width == 0: Text {
+                    text: root.data.initial;
+                    font-size: 16px;
+                    font-weight: 600;
+                    color: Theme.c.text-secondary;
+                }
+                if root.avatar.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.avatar;
+                    image-fit: cover;
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.data.name;
+                color: Theme.c.text-body;
+                font-size: Tok.font-body-size;
+                overflow: elide;
+            }
+            if root.asking || root.data.sub != "": Text {
+                text: root.asking ? "Remove?" : root.data.sub;
+                color: root.asking ? Theme.c.status-error : Theme.c.text-tertiary;
+                font-size: Tok.font-small-size;
+                overflow: elide;
+            }
+        }
+        // Only on the selected row, so the button never appears under a pointer just passing by.
+        if root.selected && root.data.id != "" && !root.asking: VerticalLayout {
+            alignment: center;
+            RowButton {
+                text: "Remove";
+                clicked => { YtFeed.removing = root.data.id; }
+            }
+        }
+        if root.asking: HorizontalLayout {
+            alignment: center;
+            spacing: 2px;
+            VerticalLayout {
+                alignment: center;
+                RowButton {
+                    text: "Remove";
+                    danger: true;
+                    clicked => { YtFeed.remove-channel(root.data.id); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                RowButton {
+                    text: "Cancel";
+                    clicked => { YtFeed.removing = ""; }
+                }
+            }
+        }
+    }
+}
+
+component ChannelsPanel inherits Rectangle {
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    VerticalLayout {
+        padding-top: Tok.space-card-pad-y;
+        padding-left: Tok.space-card-pad-x;
+        padding-right: 10px;
+        spacing: Tok.space-m;
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            alignment: start;
+            Text {
+                text: "Channels Filter";
+                font-size: Tok.font-card-title-size;
+                font-weight: Tok.font-card-title-weight;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    height: 21px;
+                    width: max(21px, n.preferred-width + 18px);
+                    border-radius: self.height / 2;
+                    background: Theme.c.bg-inset;
+                    n := Text { text: YtFeed.channel-count; font-size: Tok.font-body-size; color: Theme.c.text-tertiary; }
+                }
+            }
+        }
+        channels := Scroller {
+            vertical-stretch: 1;
+            VerticalLayout {
+                alignment: start;
+                // Rows out of view are empty boxes, so off-screen avatars are not loaded.
+                for ch in YtFeed.channels: slot := Rectangle {
+                    height: Tok.size-channel-row;
+                    if slot.y + slot.height >= channels.offset - channels.height && slot.y <= channels.offset + 2 * channels.height: ChannelRow {
+                        data: ch;
+                        selected: ch.id == YtFeed.selected-channel;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component YouTubeFeedPage inherits Rectangle {
+    // The player is open above: only the grid, full width.
+    in property <bool> compact;
+    // No channels yet: no Channels Filter, the grid takes the width.
+    property <bool> panel: root.width >= 900px && !root.compact && !root.guest;
+    property <length> panel-w: 329px;
+    property <length> grid-w: panel ? root.width - panel-w - Tok.space-widget-gap : root.width;
+    // Cards stretch a little; a new column appears once each card can be at least 270 px wide.
+    property <int> cols: max(1, floor((grid-w + Tok.space-gutter) / (270px + Tok.space-gutter)));
+    property <length> card-w: (grid-w - (cols - 1) * Tok.space-gutter) / cols;
+    property <length> card-h: card-w * Tok.size-thumb-height / Tok.size-feed-card-width + 15px + 19px + 6px
+        + 2 * 1.35 * Tok.font-video-title-size;
+    init => { YtFeed.columns = cols; YtFeed.columns-changed(); }
+    // No channels yet: search works anyway, with a prompt to bring the subscriptions.
+    property <bool> guest: YtFeed.channel-count == 0;
+    // The import steps, opened from that prompt. Only these, so the feed's shadows do not show around them.
+    property <bool> first-run: YtFeed.steps && root.guest && !root.compact;
+    property <int> channel-count: YtFeed.channel-count;
+    // An import or "Add channel" filled the list: the steps are done.
+    changed channel-count => {
+        if self.channel-count > 0 {
+            YtFeed.steps = false;
+        }
+    }
+    changed cols => { YtFeed.columns = cols; YtFeed.columns-changed(); }
+
+    if !root.first-run: VerticalLayout {
+        x: 0;
+        width: root.grid-w;
+        padding-top: root.compact ? 0 : 22px;
+        if !root.compact: SearchPill {
+            text <=> YtFeed.query;
+            accepted(text) => { YtFeed.search(text); }
+            cleared => { YtFeed.search(""); }
+        }
+        if root.guest && !YtFeed.results && !root.compact: VerticalLayout {
+            padding-top: 16px;
+            padding-bottom: 16px;
+            SetupPrompt {
+                text: "Add your YouTube subscriptions to get a feed of new videos from the channels you follow.";
+                button: "Add subscriptions";
+                clicked => { YtFeed.steps = true; }
+            }
+        }
+        if YtFeed.results && !root.compact: HorizontalLayout {
+            padding-top: 16px;
+            padding-bottom: 16px;
+            spacing: Tok.space-m;
+            BackLink {
+                text: root.guest ? "Back" : "Back to feed";
+                clicked => {
+                    YtFeed.query = "";
+                    YtFeed.search("");
+                }
+            }
+            Text {
+                text: YtFeed.results-label;
+                color: Theme.c.text-tertiary;
+                font-size: Tok.font-body-size;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+        }
+        if !YtFeed.results && !root.compact && !root.guest: HorizontalLayout {
+            padding-top: 16px;
+            padding-bottom: 16px;
+            spacing: Tok.space-s;
+            Chip { text: "All"; on: YtFeed.chip == 0; clicked => { YtFeed.set-chip(0); } }
+            Chip { text: "Unwatched"; count: YtFeed.unseen; on: YtFeed.chip == 1; clicked => { YtFeed.set-chip(1); } }
+            Chip { text: "Hide Shorts"; on: YtFeed.hide-shorts; clicked => { YtFeed.toggle-shorts(); } }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: YtFeed.updated;
+                color: Theme.c.text-tertiary;
+                font-size: Tok.font-body-size;
+                vertical-alignment: center;
+            }
+            Squishy {
+                width: 36px;
+                height: 30px;
+                depth: 0.85;
+                enabled: !YtFeed.refreshing;
+                border-radius: Tok.radius-button;
+                background: self.has-hover ? Theme.c.bg-hover : transparent;
+                Image {
+                    source: @image-url("icons/refresh.svg");
+                    width: 20px;
+                    height: 20px;
+                    colorize: YtFeed.refreshing ? Theme.c.text-dimmed : Theme.c.text-body;
+                }
+                clicked => { YtFeed.refresh(); }
+            }
+            OutlineButton {
+                y: (parent.height - self.height) / 2;
+                text: "Add channel";
+                clicked => { YtAdd.open = !YtAdd.open; }
+            }
+        }
+        if YtAdd.open && !YtFeed.results && !root.compact && !root.guest: AddChannelBar {
+            closable: true;
+            padding-bottom: 16px;
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            grid := Scroller {
+                visible: YtFeed.empty-title == "";
+                VerticalLayout {
+                    alignment: start;
+                    // Rows away from the view are empty boxes of the same height, so only cards near it
+                    // exist (and load their thumbnails).
+                    for row in YtFeed.rows: slot := Rectangle {
+                        height: root.card-h + Tok.space-grid-row-gap;
+                        if slot.y + slot.height >= grid.offset - grid.height && slot.y <= grid.offset + 2 * grid.height: HorizontalLayout {
+                            padding-bottom: Tok.space-grid-row-gap;
+                            spacing: Tok.space-gutter;
+                            alignment: start;
+                            for card in row.cards: FeedCard {
+                                width: root.card-w;
+                                data: card;
+                                playing: card.id == YtFeed.playing;
+                                // Search results are not in the store, so they have no watched state.
+                                can-check: !YtFeed.results;
+                                open(id) => { YtFeed.open(id); }
+                                // No preload for cards passing under the pointer while the grid scrolls.
+                                hover(id, on) => { YtFeed.hover(id, on && !grid.moving); }
+                                toggle-seen(id) => { YtFeed.toggle-seen(id); }
+                            }
+                        }
+                    }
+                }
+                // Ask for the next page while about a screen of rows is still left.
+                changed offset => {
+                    if self.offset + 2 * self.height >= self.content-height {
+                        YtFeed.load-more();
+                    }
+                }
+                changed moving => {
+                    if !self.moving {
+                        YtFeed.rows-shown(
+                            floor(self.offset / (root.card-h + Tok.space-grid-row-gap)),
+                            floor((self.offset + self.height) / (root.card-h + Tok.space-grid-row-gap)));
+                    }
+                }
+            }
+            if YtFeed.empty-title != "": VerticalLayout {
+                alignment: start;
+                padding-top: 110px;
+                spacing: Tok.space-s;
+                Text {
+                    text: YtFeed.empty-title;
+                    horizontal-alignment: center;
+                    font-size: Tok.font-card-title-size;
+                    font-weight: Tok.font-card-title-weight;
+                    color: Theme.c.text-section;
+                }
+                Text {
+                    text: YtFeed.empty-body;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    color: Theme.c.text-secondary;
+                }
+            }
+        }
+    }
+    if root.panel && !root.first-run: ChannelsPanel {
+        x: root.width - root.panel-w;
+        y: 22px;
+        width: root.panel-w;
+        height: root.height - 22px - 24px;
+    }
+    if root.first-run: YouTubeFirstRun {
+        HorizontalLayout {
+            alignment: center;
+            padding-top: Tok.space-l;
+            VerticalLayout {
+                width: min(640px, root.width - 40px);
+                spacing: 8px;
+                Text {
+                    text: "Or add channels one at a time:";
+                    horizontal-alignment: center;
+                    color: Theme.c.text-secondary;
+                }
+                AddChannelBar { }
+            }
+        }
+    }
+    // After the steps, so it is drawn on top of them.
+    if root.first-run: BackLink {
+        x: 0;
+        y: 22px;
+        text: "Back to search";
+        clicked => { YtFeed.steps = false; }
+    }
+}

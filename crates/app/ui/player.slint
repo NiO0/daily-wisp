@@ -1,0 +1,431 @@
+// The player (mockup ui/screens/player.html, handover 9.1). mpv draws the video and its own controls in a
+// native window that Rust places over a VideoSlot; the UI owns only the dark strip above it (Back, title,
+// channel, Follow, quality) and the loading and error panels shown before mpv has a frame.
+// Nothing the UI draws may overlap the slot while video shows, so the quality menu opens sideways in the strip.
+// Rust: src/player_view.rs.
+import { Theme, Tok } from "tokens.slint";
+import { Squishy } from "common.slint";
+
+export global Player {
+    // 0 closed, 1 getting the stream, 2 playing, 3 error
+    in property <int> state;
+    // The page the video was opened from (1 YouTube, 2 Twitch). Any other page shows the mini player.
+    in property <int> page: 1;
+    in property <string> title;
+    // The video's link: clicking the title above the video copies it.
+    in property <string> url;
+    in property <string> channel;
+    in property <string> error;
+    // "Try 720p" after an error, or empty when there is no lower quality.
+    in property <string> lower;
+    in property <[string]> qualities;
+    in property <int> quality;
+    // The Follow button: 0 hidden (channel already in the list, or unknown), 1 Follow, 2 just followed.
+    in property <int> follow-state;
+    callback follow();
+    // Back shrank the player into the mini player on its own page; it plays on until closed or another
+    // video starts (Rust clears it then).
+    in-out property <bool> mini;
+    callback close();
+    // The mini player was opened back up: the video takes the keyboard again.
+    callback expanded();
+    callback set-quality(int);
+    callback retry();
+    callback retry-lower();
+    callback open-browser();
+    // The app switched pages: mpv waits idle on the feed pages only.
+    callback page-changed(int);
+    // Where mpv's window goes, in window coordinates. Exactly one VideoSlot exists while a video is open.
+    callback place(length, length, length, length);
+    // Not a UI action: mpv's thread reports through this (generation, kind, text).
+    callback event(int, int, string);
+}
+
+// The rectangle mpv's native window covers. It reports its place whenever it is created or moves.
+export component VideoSlot inherits Rectangle {
+    background: Theme.c.player-bg;
+    function report() {
+        Player.place(self.absolute-position.x, self.absolute-position.y, self.width, self.height);
+    }
+    init => { self.report(); }
+    changed width => { self.report(); }
+    changed height => { self.report(); }
+    changed absolute-position => { self.report(); }
+    @children
+}
+
+component DarkButton inherits Squishy {
+    in property <string> text;
+    in property <bool> primary;
+    height: 34px;
+    min-width: label.preferred-width + 32px;
+    depth: 0.94;
+    border-radius: Tok.radius-button;
+    border-width: primary ? 0 : 1px;
+    border-color: Theme.c.player-play-circle;
+    background: primary ? (self.has-hover ? Theme.c.player-chrome.darker(10%) : Theme.c.player-chrome)
+        : self.has-hover ? Theme.c.player-play-circle : transparent;
+    label := Text {
+        text: root.text;
+        color: root.primary ? Theme.c.player-bg : Theme.c.text-on-dark;
+        font-size: Tok.font-body-size;
+        font-weight: 600;
+    }
+}
+
+component IconButton inherits Squishy {
+    in property <image> icon;
+    in property <color> tint: Theme.c.text-body;
+    width: 32px;
+    height: 32px;
+    depth: 0.85;
+    border-radius: Tok.radius-button;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        colorize: root.tint;
+    }
+}
+
+// A spinning ring. It only exists while a stream loads, so its per-frame animation costs nothing otherwise.
+component Spinner inherits Rectangle {
+    // Slint does not transform a component's root, so the ring is an inner element.
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("icons/spinner.svg");
+        colorize: Theme.c.player-chrome;
+        // One turn per 0.9 s.
+        transform-rotation: mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+    }
+}
+
+// Shown in the video area until mpv has a frame (the user asked for a spinner over static text only).
+component LoadingPanel inherits VerticalLayout {
+    in property <bool> small;
+    alignment: center;
+    spacing: Tok.space-m;
+    HorizontalLayout {
+        alignment: center;
+        Spinner {
+            width: root.small ? 28px : 44px;
+            height: self.width;
+        }
+    }
+    Text {
+        text: "Getting the stream…";
+        horizontal-alignment: center;
+        color: Theme.c.text-on-dark;
+        font-size: root.small ? Tok.font-body-size : Tok.font-card-title-size;
+        font-weight: 600;
+    }
+    if !root.small: Text {
+        text: "yt-dlp finds the \{Player.qualities[Player.quality]} stream, then mpv starts.";
+        horizontal-alignment: center;
+        color: Theme.c.player-chrome;
+        opacity: 0.7;
+    }
+    if !root.small: HorizontalLayout {
+        alignment: center;
+        DarkButton {
+            text: "Cancel";
+            clicked => { Player.close(); }
+        }
+    }
+}
+
+component ErrorPanel inherits VerticalLayout {
+    alignment: center;
+    padding-left: 48px;
+    padding-right: 48px;
+    spacing: Tok.space-l;
+    Text {
+        text: "Couldn’t play this video";
+        horizontal-alignment: center;
+        color: Theme.c.text-on-dark;
+        font-size: Tok.font-card-title-size;
+        font-weight: 600;
+    }
+    // Selectable, so the details can be copied by hand too.
+    HorizontalLayout {
+        alignment: center;
+        details := TextInput {
+            text: Player.error;
+            read-only: true;
+            wrap: word-wrap;
+            max-width: 640px;
+            horizontal-alignment: center;
+            color: Theme.c.player-chrome;
+            font-size: Tok.font-body-size;
+        }
+    }
+    HorizontalLayout {
+        alignment: center;
+        spacing: Tok.space-s;
+        DarkButton {
+            text: "Retry";
+            primary: true;
+            clicked => { Player.retry(); }
+        }
+        if Player.lower != "": DarkButton {
+            text: Player.lower;
+            clicked => { Player.retry-lower(); }
+        }
+        DarkButton {
+            text: "Open in browser";
+            clicked => { Player.open-browser(); }
+        }
+        DarkButton {
+            text: "Copy details";
+            clicked => {
+                details.select-all();
+                details.copy();
+                details.clear-selection();
+            }
+        }
+    }
+}
+
+// One option in the quality row. Sized to its label so "Audio only" fits beside "1080p".
+component QualityChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    callback clicked();
+    width: label.preferred-width + 24px;
+    border-radius: Tok.radius-inset;
+    background: root.current || ta.has-hover ? Theme.c.player-play-circle : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    label := Text {
+        text: root.text;
+        color: Theme.c.text-on-dark;
+        font-weight: root.current ? 600 : 400;
+        vertical-alignment: center;
+    }
+}
+
+component QualityMenu inherits Rectangle {
+    in property <bool> enabled;
+    width: 104px;
+    height: 36px;
+    dd := Squishy {
+        width: 100%;
+        height: 100%;
+        depth: 0.95;
+        enabled: root.enabled;
+        border-radius: Tok.radius-button;
+        border-width: 1px;
+        border-color: Theme.c.player-play-circle;
+        background: self.has-hover ? Theme.c.player-play-circle : transparent;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            opacity: root.enabled ? 1 : 0.5;
+            Text {
+                text: Player.qualities[Player.quality];
+                color: Theme.c.text-on-dark;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+        clicked => { menu.show(); }
+    }
+    // Opens sideways inside the dark strip, over the title: anything below the strip would be hidden by
+    // mpv's native window.
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: 0;
+        width: row.preferred-width;
+        height: root.height;
+        Rectangle {
+            background: Theme.c.player-bg;
+            border-width: 1px;
+            border-color: Theme.c.player-play-circle;
+            border-radius: Tok.radius-button;
+            row := HorizontalLayout {
+                padding: 3px;
+                spacing: 2px;
+                for q[i] in Player.qualities: QualityChip {
+                    text: q;
+                    current: i == Player.quality;
+                    clicked => { Player.set-quality(i); }
+                }
+            }
+        }
+    }
+}
+
+// The dark strip (Back, now playing, Follow, quality) and the video, across the top of the page the video
+// was opened from.
+export component PlayerPane inherits VerticalLayout {
+    in property <length> video-height;
+    Rectangle {
+        height: Tok.size-title-bar;
+        background: Theme.c.player-bg;
+        border-top-left-radius: Tok.radius-window;
+        HorizontalLayout {
+            padding-left: 26px;
+            padding-right: Tok.space-page-right;
+            spacing: Tok.space-l;
+            VerticalLayout {
+                alignment: center;
+                Squishy {
+                    width: 36px;
+                    height: 36px;
+                    depth: 0.92;
+                    border-radius: Tok.radius-button;
+                    background: self.has-hover ? Theme.c.player-play-circle : transparent;
+                    Image {
+                        source: @image-url("icons/back.svg");
+                        width: 20px;
+                        height: 20px;
+                        colorize: Theme.c.text-on-dark;
+                    }
+                    // Keeps playing in the mini player; a failed video has nothing to keep.
+                    clicked => {
+                        if Player.state == 3 {
+                            Player.close();
+                        } else {
+                            Player.mini = true;
+                        }
+                    }
+                }
+            }
+            // Click copies the video's link. Through a hidden TextInput: Slint has no clipboard API.
+            title := Rectangle {
+                property <bool> copied;
+                horizontal-stretch: 1;
+                max-width: label.preferred-width;
+                clip := TextInput { text: Player.url; visible: false; }
+                label := Text {
+                    width: 100%;
+                    text: parent.copied ? "Link copied" : Player.title;
+                    color: ta.has-hover && !parent.copied ? Theme.c.text-on-dark.transparentize(25%) : Theme.c.text-on-dark;
+                    font-size: Tok.font-body-size;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+                ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        clip.select-all();
+                        clip.copy();
+                        parent.copied = true;
+                    }
+                }
+                Timer {
+                    interval: 1500ms;
+                    running: parent.copied;
+                    triggered => { parent.copied = false; }
+                }
+            }
+            Text {
+                text: Player.channel;
+                color: Theme.c.text-on-dark.transparentize(35%);
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 0;
+                min-width: min(self.preferred-width, 120px);
+            }
+            if Player.follow-state == 1: VerticalLayout {
+                alignment: center;
+                Squishy {
+                    height: 30px;
+                    width: follow.preferred-width + 24px;
+                    depth: 0.92;
+                    border-radius: Tok.radius-button;
+                    border-width: 1px;
+                    border-color: Theme.c.text-on-dark;
+                    background: self.has-hover ? Theme.c.player-play-circle : transparent;
+                    follow := HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image { source: @image-url("icons/plus.svg"); width: 16px; height: 16px; colorize: Theme.c.text-on-dark; }
+                        }
+                        Text { text: "Follow"; color: Theme.c.text-on-dark; font-weight: 600; vertical-alignment: center; }
+                    }
+                    clicked => { Player.follow(); }
+                }
+            }
+            if Player.follow-state == 2: HorizontalLayout {
+                spacing: 6px;
+                VerticalLayout {
+                    alignment: center;
+                    Image { source: @image-url("icons/check.svg"); width: 16px; height: 16px; colorize: Theme.c.text-on-dark.transparentize(35%); }
+                }
+                Text { text: "Following"; color: Theme.c.text-on-dark.transparentize(35%); vertical-alignment: center; }
+            }
+            Rectangle { horizontal-stretch: 0.01; }
+            VerticalLayout {
+                alignment: center;
+                QualityMenu { enabled: Player.state != 1; }
+            }
+        }
+    }
+    VideoSlot {
+        height: root.video-height;
+        if Player.state == 1: LoadingPanel { width: parent.width; height: parent.height; }
+        if Player.state == 3: ErrorPanel { width: parent.width; height: parent.height; }
+    }
+}
+
+// The video keeps playing in a corner while another page is open.
+export component MiniPlayer inherits Rectangle {
+    callback open-player();
+    width: 352px;
+    height: 198px + 44px;
+    border-radius: Tok.radius-card;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    drop-shadow-offset-y: Theme.c.shadow-popover.y;
+    drop-shadow-blur: Theme.c.shadow-popover.blur;
+    drop-shadow-color: Theme.c.shadow-popover.color;
+    HorizontalLayout {
+        y: 0;
+        height: 44px;
+        padding-left: Tok.space-m;
+        padding-right: 6px;
+        spacing: 2px;
+        Text {
+            text: Player.title;
+            color: Theme.c.text-body;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("icons/maximize.svg");
+                clicked => { root.open-player(); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            IconButton {
+                icon: @image-url("icons/close.svg");
+                clicked => { Player.close(); }
+            }
+        }
+    }
+    // Under the bar, so the card's rounded top belongs to the bar and the video fills the bottom.
+    VideoSlot {
+        y: 44px;
+        height: 198px;
+        if Player.state == 1: LoadingPanel { small: true; width: parent.width; height: parent.height; }
+        if Player.state == 3: Text {
+            text: "Couldn’t play this video";
+            color: Theme.c.text-on-dark;
+        }
+    }
+}

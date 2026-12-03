@@ -1,0 +1,509 @@
+// First-run setup (mockup ui/screens/onboarding.html): a short wizard over the whole window, without the
+// sidebar. Step 1 chooses the modules through the Settings module switches (Modules), so they behave the
+// same as there. Steps 2 and 3 are the YouTube and Twitch pages' own setup panels (import, login); step 4
+// shows the first sync. Steps for modules that are off are left out. Rust: src/onboarding_view.rs.
+import { Theme, Tok } from "tokens.slint";
+import { Squishy } from "common.slint";
+import { Scroller } from "scroll.slint";
+import { AccentButton, GhostButton, YouTubeFirstRun } from "import.slint";
+import { Modules, Toggle, DiaryShelfChips } from "settings.slint";
+import { PlayerSetupCard } from "player_setup.slint";
+import { YtFeed } from "feed.slint";
+import { AddChannelBar } from "add_channel.slint";
+import { TwFeed, TwitchFirstRun } from "twitch.slint";
+import { CountryPicker } from "holidays.slint";
+
+export global Onboarding {
+    in-out property <bool> open;
+    // The step shown: 0 modules, 1 YouTube, 2 Twitch, 3 sync.
+    in-out property <int> step;
+    // The steps in use: YouTube and Twitch only when their module is on, the sync step when either is.
+    out property <[int]> path: Modules.youtube && Modules.twitch ? [0, 1, 2, 3]
+        : Modules.youtube ? [0, 1, 3] : Modules.twitch ? [0, 2, 3] : [0];
+    // Where the step is in the path.
+    out property <int> pos: root.step == 0 ? 0 : root.step == 3 ? root.path.length - 1
+        : root.step == 2 && Modules.youtube ? 2 : 1;
+    // 0 feed reader, 1 feed + planner, 2 everything.
+    callback pick-preset(int);
+    // Skip setup, or the last step's button: marks setup done and opens the Daily Feed.
+    callback finish();
+
+    // The next (1) or previous (-1) step in the path; past the last one finishes.
+    public function go(delta: int) {
+        if root.pos + delta < 0 {
+            return;
+        }
+        if root.pos + delta >= root.path.length {
+            root.finish();
+            return;
+        }
+        root.step = root.path[root.pos + delta];
+        // The Twitch panel asks for a login code when it shows, like the Twitch page.
+        if root.step == 2 {
+            TwFeed.shown();
+        }
+    }
+}
+
+component StepRow inherits HorizontalLayout {
+    property <[string]> names: ["Modules", "YouTube", "Twitch", "Sync"];
+    spacing: 10px;
+    alignment: center;
+    for id[i] in Onboarding.path: HorizontalLayout {
+        spacing: 10px;
+        if i > 0: VerticalLayout {
+            alignment: center;
+            Rectangle { width: 44px; height: 1px; background: Theme.c.border-control; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 24px;
+                    height: 24px;
+                    border-radius: 12px;
+                    background: i == Onboarding.pos ? Theme.c.accent-home : i < Onboarding.pos ? Theme.c.accent-workouts : Theme.c.bg-inset;
+                    if i >= Onboarding.pos: Text {
+                        text: i + 1;
+                        font-size: Tok.font-small-size;
+                        font-weight: 600;
+                        color: i == Onboarding.pos ? Theme.c.text-on-accent : Theme.c.text-tertiary;
+                    }
+                    if i < Onboarding.pos: Image {
+                        source: @image-url("icons/check.svg");
+                        width: 14px;
+                        height: 14px;
+                        colorize: Theme.c.text-on-accent;
+                    }
+                }
+            }
+            Text {
+                text: root.names[id];
+                vertical-alignment: center;
+                font-weight: i == Onboarding.pos ? 600 : 400;
+                color: i == Onboarding.pos ? Theme.c.text-section : Theme.c.text-tertiary;
+            }
+        }
+    }
+}
+
+component PresetTile inherits Squishy {
+    in property <string> title;
+    in property <string> body;
+    in property <bool> on;
+    depth: 0.97;
+    border-radius: Tok.radius-card;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.on ? Theme.c.accent-home : Theme.c.border-control;
+    background: root.on ? Theme.c.bg-row-selected : self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    VerticalLayout {
+        padding: 14px;
+        padding-left: 16px;
+        spacing: 4px;
+        Text { text: root.title; font-weight: 600; color: Theme.c.text-section; }
+        Text { text: root.body; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; wrap: word-wrap; }
+    }
+}
+
+component ModuleTile inherits Rectangle {
+    in property <int> index;
+    in property <string> name;
+    in property <string> body;
+    in property <bool> on;
+    property <[image]> icons: [
+        @image-url("icons/youtube.svg"), @image-url("icons/twitch.svg"), @image-url("icons/workouts.svg"),
+        @image-url("icons/groceries.svg"), @image-url("icons/timer.svg"), @image-url("icons/calendar.svg"),
+        @image-url("icons/diary.svg"), @image-url("icons/music.svg"),
+    ];
+    property <[color]> accents: [
+        Theme.c.accent-youtube, Theme.c.accent-twitch, Theme.c.accent-workouts,
+        Theme.c.accent-groceries, Theme.c.accent-home, Theme.c.accent-calendar, Theme.c.accent-diary, Theme.c.accent-music,
+    ];
+    border-radius: Tok.radius-inset;
+    background: Theme.c.bg-inset;
+    HorizontalLayout {
+        padding: 10px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: Tok.space-m;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: Theme.c.bg-card;
+                Image { source: root.icons[root.index]; width: 20px; colorize: root.accents[root.index]; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.name; font-weight: 600; color: Theme.c.text-section; overflow: elide; }
+            Text { text: root.body; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; overflow: elide; }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                on: root.on;
+                accent: root.accents[root.index];
+                toggled => { Modules.toggle(root.index); }
+            }
+        }
+    }
+}
+
+component ModulesStep inherits VerticalLayout {
+    // Which preset the switches match, or -1 when they match none.
+    property <bool> planner: Modules.workouts && Modules.groceries && Modules.focus && Modules.calendar;
+    property <bool> no-planner: !Modules.workouts && !Modules.groceries && !Modules.focus && !Modules.calendar && !Modules.diary;
+    property <bool> feeds: Modules.youtube && Modules.twitch;
+    property <int> preset: !root.feeds ? -1 : root.no-planner ? 0 : root.planner && !Modules.diary ? 1 : root.planner && Modules.diary ? 2 : -1;
+    spacing: 0;
+    Text { text: "What should this app do for you?"; font-size: 26px; color: Theme.c.text-section; }
+    Rectangle { height: 6px; }
+    Text {
+        text: "Pick a starting point. You can switch any module on or off later in Settings; switched-off modules are not loaded at all.";
+        color: Theme.c.text-secondary;
+        wrap: word-wrap;
+    }
+    Rectangle { height: 22px; }
+    HorizontalLayout {
+        spacing: 12px;
+        for p[i] in [
+            { title: "Feed reader", body: "YouTube, Twitch, search, player" },
+            { title: "Feed + planner", body: "Adds calendar, workouts, groceries, focus timer" },
+            { title: "Everything", body: "Adds the diary: games, books, movies, shows" },
+        ]: PresetTile {
+            // Equal thirds, whatever the text.
+            width: (root.width - 24px) / 3;
+            title: p.title;
+            body: p.body;
+            on: root.preset == i;
+            clicked => { Onboarding.pick-preset(i); }
+        }
+    }
+    Rectangle { height: 20px; }
+    // Two columns of switches, in the Settings order.
+    grid := Rectangle {
+        property <length> gap: 14px;
+        property <length> col-w: (self.width - self.gap) / 2;
+        property <length> row-h: 58px;
+        height: ceil(Modules.rows.length / 2) * (self.row-h + 10px) - 10px;
+        for m[i] in Modules.rows: ModuleTile {
+            x: mod(i, 2) * (grid.col-w + grid.gap);
+            y: floor(i / 2) * (grid.row-h + 10px);
+            width: grid.col-w;
+            height: grid.row-h;
+            index: m.index;
+            name: m.name;
+            body: m.note != "" ? m.note : m.sub;
+            on: m.on;
+        }
+    }
+    // The Diary's shelves, while it is on.
+    if Modules.diary: HorizontalLayout {
+        padding-top: 14px;
+        spacing: Tok.space-m;
+        Text { text: "Diary shelves"; color: Theme.c.text-secondary; vertical-alignment: center; }
+        DiaryShelfChips { }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    // Where the user lives: the calendars show that country's national holidays.
+    if Modules.calendar: HorizontalLayout {
+        padding-top: 14px;
+        spacing: Tok.space-m;
+        Text { text: "Holidays for"; color: Theme.c.text-secondary; vertical-alignment: center; }
+        CountryPicker { up: true; }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    Rectangle { height: 12px; }
+    Text {
+        text: "Tasks are always on: they are the cards on the Daily Feed.";
+        font-size: Tok.font-small-size;
+        color: Theme.c.text-tertiary;
+    }
+}
+
+// One feed in the sync step: icon, what was brought in, a progress bar while it checks, the count.
+component SyncRow inherits HorizontalLayout {
+    in property <image> icon;
+    in property <color> accent;
+    in property <string> title;
+    in property <string> sub;
+    // 0 to 1.
+    in property <float> fill;
+    in property <string> count;
+    in property <bool> done;
+    min-height: 52px;
+    spacing: Tok.space-m;
+    VerticalLayout {
+        alignment: center;
+        Image { source: root.icon; width: 22px; height: 22px; colorize: root.accent; }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { text: root.title; font-weight: 600; color: Theme.c.text-section; overflow: elide; }
+        Text { text: root.sub; font-size: Tok.font-small-size; color: Theme.c.text-tertiary; overflow: elide; }
+    }
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 220px;
+            height: 6px;
+            border-radius: 3px;
+            clip: true;
+            background: Theme.c.scroll-track;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(root.fill, 0, 1);
+                border-radius: 3px;
+                background: root.accent;
+                animate width { duration: 300ms; easing: ease-out; }
+            }
+        }
+    }
+    Text {
+        width: 90px;
+        text: root.count;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+        color: root.done ? Theme.c.status-success : Theme.c.text-secondary;
+    }
+}
+
+component SyncStep inherits VerticalLayout {
+    spacing: 0;
+    Text { text: "Getting your feeds"; font-size: 26px; color: Theme.c.text-section; }
+    Rectangle { height: 6px; }
+    Text {
+        text: "Channels are fetched a few at a time so nothing gets rate-limited. You can start using the app now; new videos fill in as they arrive.";
+        color: Theme.c.text-secondary;
+        wrap: word-wrap;
+    }
+    Rectangle { height: 18px; }
+    if Modules.youtube: SyncRow {
+        icon: @image-url("icons/youtube.svg");
+        accent: Theme.c.accent-youtube;
+        title: "YouTube";
+        sub: YtFeed.channel-count == 0 ? "No channels yet. Import or add them on the YouTube page."
+            : YtFeed.channel-count == 1 ? "1 channel" : "\{YtFeed.channel-count} channels";
+        fill: YtFeed.sync-total > 0 ? YtFeed.sync-done / YtFeed.sync-total : YtFeed.channel-count > 0 ? 1 : 0;
+        count: YtFeed.sync-total > 0 ? "\{YtFeed.sync-done} / \{YtFeed.sync-total}" : YtFeed.channel-count > 0 ? "Done" : "Skipped";
+        done: YtFeed.sync-total == 0 && YtFeed.channel-count > 0;
+    }
+    if Modules.youtube && Modules.twitch: Rectangle { height: 1px; background: Theme.c.border-subtle; }
+    if Modules.twitch: SyncRow {
+        icon: @image-url("icons/twitch.svg");
+        accent: Theme.c.accent-twitch;
+        title: "Twitch";
+        sub: TwFeed.account != 2 ? "Not connected. Connect on the Twitch page, or open channels by name there."
+            : TwFeed.refreshing && TwFeed.channel-count == 0 ? "Connected as \{TwFeed.login} · loading follows"
+            : "Connected as \{TwFeed.login} · \{TwFeed.channel-count} follows";
+        fill: TwFeed.sync-total > 0 ? TwFeed.sync-done / TwFeed.sync-total : TwFeed.account == 2 && !TwFeed.refreshing ? 1 : 0;
+        count: TwFeed.sync-total > 0 ? "\{TwFeed.sync-done} / \{TwFeed.sync-total}"
+            : TwFeed.refreshing ? "…" : TwFeed.account == 2 ? "Done" : "Skipped";
+        done: TwFeed.account == 2 && !TwFeed.refreshing;
+    }
+}
+
+// Under the YouTube and Twitch panels: Back, and Skip until the step is done, then Continue.
+component PanelFoot inherits VerticalLayout {
+    in property <bool> done;
+    in property <string> note;
+    in property <color> accent;
+    spacing: 0;
+    Rectangle { height: 1px; background: Theme.c.border-subtle; }
+    HorizontalLayout {
+        padding-top: 18px;
+        spacing: Tok.space-s;
+        Text {
+            text: root.note;
+            vertical-alignment: center;
+            font-size: Tok.font-small-size;
+            color: Theme.c.text-tertiary;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        GhostButton { text: "Back"; clicked => { Onboarding.go(-1); } }
+        if root.done: AccentButton { text: "Continue"; accent: root.accent; clicked => { Onboarding.go(1); } }
+        if !root.done: GhostButton { text: "Skip"; clicked => { Onboarding.go(1); } }
+    }
+}
+
+export component OnboardingPage inherits Rectangle {
+    // The smallest windows (1000 x 700): tighter spacing, so the buttons show without scrolling.
+    property <bool> short: root.height < 760px;
+    // Side margin: less in narrow windows, so the step cards keep some width.
+    property <length> side: root.width < 1240px ? 24px : 54px;
+    // The YouTube and Twitch footers are as wide as the panels' five step cards.
+    property <length> panel-w: min(1206px, root.width - 2 * root.side);
+    background: Theme.c.bg-page;
+    // Clicks stay in the wizard.
+    TouchArea { }
+    // Scrolls when the window is shorter than the step (1000 x 700).
+    Scroller {
+      VerticalLayout {
+        padding-top: root.short ? 18px : 40px;
+        padding-bottom: root.short ? 16px : 30px;
+        padding-left: root.side;
+        padding-right: root.side;
+        alignment: start;
+        spacing: root.short ? 16px : 26px;
+        StepRow { }
+        if Onboarding.step == 0 || Onboarding.step == 3: HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: min(860px, root.width - 2 * root.side);
+                background: Theme.c.bg-card;
+                border-width: 1px;
+                border-color: Theme.c.border-card;
+                border-radius: Tok.radius-card;
+                drop-shadow-offset-x: Theme.c.shadow-card.x;
+                drop-shadow-offset-y: Theme.c.shadow-card.y;
+                drop-shadow-blur: Theme.c.shadow-card.blur;
+                drop-shadow-color: Theme.c.shadow-card.color;
+                VerticalLayout {
+                    padding-top: root.short ? 22px : 30px;
+                    padding-bottom: root.short ? 18px : 24px;
+                    padding-left: 34px;
+                    padding-right: 34px;
+                    spacing: 0;
+                    if Onboarding.step == 0: ModulesStep { }
+                    if Onboarding.step == 3: SyncStep { }
+                    Rectangle { height: root.short ? 18px : 26px; }
+                    Rectangle { height: 1px; background: Theme.c.border-subtle; }
+                    if Onboarding.step == 0: HorizontalLayout {
+                        padding-top: root.short ? 14px : 18px;
+                        spacing: Tok.space-s;
+                        GhostButton { text: "Skip setup"; clicked => { Onboarding.finish(); } }
+                        Rectangle { horizontal-stretch: 1; }
+                        AccentButton {
+                            text: Onboarding.path.length > 1 ? "Continue" : "Done";
+                            accent: Theme.c.accent-home;
+                            clicked => { Onboarding.go(1); }
+                        }
+                    }
+                    if Onboarding.step == 3: HorizontalLayout {
+                        padding-top: root.short ? 14px : 18px;
+                        spacing: Tok.space-s;
+                        GhostButton { text: "Back"; clicked => { Onboarding.go(-1); } }
+                        Text {
+                            text: "New videos keep coming in the background.";
+                            horizontal-stretch: 1;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                            font-size: Tok.font-small-size;
+                            color: Theme.c.text-tertiary;
+                            overflow: elide;
+                        }
+                        AccentButton {
+                            text: "Go to Daily Feed";
+                            accent: Theme.c.accent-home;
+                            clicked => { Onboarding.finish(); }
+                        }
+                    }
+                }
+            }
+        }
+        if Onboarding.step == 1: VerticalLayout {
+            spacing: root.short ? 16px : 26px;
+            YouTubeFirstRun {
+                HorizontalLayout {
+                    alignment: center;
+                    VerticalLayout {
+                        width: min(640px, root.width - 2 * root.side);
+                        spacing: 8px;
+                        Text {
+                            text: "Or add channels one at a time:";
+                            horizontal-alignment: center;
+                            color: Theme.c.text-secondary;
+                        }
+                        AddChannelBar { }
+                    }
+                }
+            }
+            // Videos play in mpv: is it there?
+            HorizontalLayout {
+                alignment: center;
+                PlayerSetupCard { width: min(640px, root.width - 2 * root.side); accent: Theme.c.accent-youtube; }
+            }
+            HorizontalLayout {
+                alignment: center;
+                PanelFoot {
+                    width: root.panel-w;
+                    accent: Theme.c.accent-youtube;
+                    done: YtFeed.channel-count > 0;
+                    note: YtFeed.channel-count == 0 ? "You can also do this later from the YouTube page."
+                        : YtFeed.channel-count == 1 ? "1 channel added." : "\{YtFeed.channel-count} channels added.";
+                }
+            }
+        }
+        if Onboarding.step == 2: VerticalLayout {
+            spacing: root.short ? 16px : 26px;
+            TwitchFirstRun { }
+            // Already signed in (the panel then shows no steps).
+            if TwFeed.account == 2: HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: min(560px, root.width - 2 * root.side);
+                    background: Theme.c.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.c.border-card;
+                    border-radius: Tok.radius-card;
+                    HorizontalLayout {
+                        padding: 18px;
+                        padding-left: 20px;
+                        spacing: Tok.space-m;
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 36px;
+                                height: 36px;
+                                border-radius: 18px;
+                                background: Theme.c.accent-twitch;
+                                Image {
+                                    source: @image-url("icons/check.svg");
+                                    width: 18px;
+                                    height: 18px;
+                                    colorize: Theme.c.text-on-accent;
+                                }
+                            }
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Twitch is connected"; font-weight: 600; color: Theme.c.text-section; }
+                            Text {
+                                text: "Connected as \{TwFeed.login}. Your follows load in the next step.";
+                                font-size: Tok.font-small-size;
+                                color: Theme.c.text-tertiary;
+                                wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                PlayerSetupCard { width: min(640px, root.width - 2 * root.side); accent: Theme.c.accent-twitch; }
+            }
+            HorizontalLayout {
+                alignment: center;
+                PanelFoot {
+                    width: root.panel-w;
+                    accent: Theme.c.accent-twitch;
+                    done: TwFeed.account == 2;
+                    note: TwFeed.account == 2 ? ""
+                        : "Without connecting you can still open Twitch channels by name on the Twitch page.";
+                }
+            }
+        }
+      }
+    }
+}

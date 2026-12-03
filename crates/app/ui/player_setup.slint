@@ -1,0 +1,99 @@
+// Are the video tools installed? Videos play in mpv; yt-dlp finds YouTube's streams. Found: where mpv is.
+// Missing: install what is missing with winget, or point to an mpv.exe. In Settings (Feeds card) and
+// in the setup wizard's YouTube and Twitch steps. Rust: src/player_setup.rs.
+import { Theme, Tok } from "tokens.slint";
+import { AccentButton, GhostButton } from "import.slint";
+
+export global PlayerSetup {
+    // 0 found, 1 missing, 2 installing, 3 the install failed.
+    in property <int> state: 1;
+    // mpv.exe while found.
+    in property <string> path;
+    // What is missing, what the install is doing, or why it failed.
+    in property <string> message: "Not installed. Videos play in mpv, a free player, and YouTube needs yt-dlp. Install sets up both.";
+    callback install();
+    // mpv itself is missing (Locate… only helps then).
+    in property <bool> need-mpv: true;
+    // Picks an mpv.exe by hand (a portable copy, say).
+    callback locate();
+    // Not UI actions: the install thread reports back (worked, why not), and the file dialog's pick.
+    callback install-done(bool, string);
+    callback located(string);
+}
+
+// The status mark, what was found, and the actions while it is missing.
+export component PlayerSetupRow inherits HorizontalLayout {
+    in property <color> accent: Theme.c.accent-youtube;
+    property <int> state: PlayerSetup.state;
+    spacing: Tok.space-l;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 30px;
+            height: 30px;
+            border-radius: 15px;
+            background: root.state == 0 ? Theme.c.status-success-bg : Theme.c.bg-inset;
+            if root.state == 0: Image {
+                source: @image-url("icons/check.svg");
+                width: 15px;
+                height: 15px;
+                colorize: Theme.c.status-success;
+            }
+            if root.state == 2: Image {
+                source: @image-url("icons/spinner.svg");
+                width: 16px;
+                height: 16px;
+                colorize: Theme.c.text-tertiary;
+                transform-rotation: mod(animation-tick() / 1ms, 900) / 900 * 360deg;
+            }
+            if root.state == 1 || root.state == 3: Text {
+                text: "!";
+                font-weight: 800;
+                color: Theme.c.status-warning;
+            }
+        }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text { text: "Video player (mpv and yt-dlp)"; font-weight: 600; color: Theme.c.text-section; }
+        Text {
+            text: root.state == 0 ? "Installed · " + PlayerSetup.path
+                : PlayerSetup.message;
+            wrap: word-wrap;
+            color: root.state == 3 ? Theme.c.status-error : Theme.c.text-tertiary;
+        }
+    }
+    if root.state == 1 || root.state == 3: VerticalLayout {
+        alignment: center;
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            if PlayerSetup.need-mpv: GhostButton { text: "Locate…"; clicked => { PlayerSetup.locate(); } }
+            AccentButton {
+                text: root.state == 3 ? "Try again" : "Install";
+                accent: root.accent;
+                clicked => { PlayerSetup.install(); }
+            }
+        }
+    }
+}
+
+// The row on a card of its own (the setup wizard).
+export component PlayerSetupCard inherits Rectangle {
+    in property <color> accent: Theme.c.accent-youtube;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: PlayerSetup.state == 0 ? Theme.c.border-card : Theme.c.border-control;
+    border-radius: Tok.radius-card;
+    height: row.preferred-height;
+    row := PlayerSetupRow {
+        padding-left: 20px;
+        padding-right: 18px;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        accent: root.accent;
+    }
+}

@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Calendar</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* Full month grid (left) + selected-day agenda (right). Same marks as the home widget: blue date = deadline,
+     star = occasion, green dot = workout done, red dot = planned workout missed, grey box = today. */
+  .cal-layout { flex: 1; display: grid; grid-template-columns: 1fr 340px; gap: var(--space-widgetGap); padding-top: 22px; padding-bottom: 24px; min-height: 0; }
+  .col { display: flex; flex-direction: column; gap: var(--space-widgetGap); min-height: 0; min-width: 0; }
+  .month-card { flex: 1; padding: 20px 18px 18px; }
+  .month-card .card-head { margin-bottom: 14px; }
+  .month-card .card-head > .ic { width: 30px; height: 30px; color: var(--text-primary); }
+  .mnav { display: flex; gap: 6px; }
+  .mgrid { flex: 1; display: grid; grid-template-columns: repeat(7, 1fr); grid-template-rows: 28px repeat(6, 1fr); border-radius: var(--radius-inset); overflow: hidden; gap: 1px; background: var(--border-subtle); box-shadow: 0 0 0 1px var(--border-subtle); }
+  .mgrid .wd { background: var(--bg-card); color: var(--text-muted); font-size: var(--font-body-size); display: grid; place-items: center; }
+  .cell { background: var(--bg-card); padding: 6px 7px; display: flex; flex-direction: column; gap: 4px; min-height: 0; overflow: hidden; position: relative; }
+  .cell.out { background: var(--bg-page); }
+  .cell.out .n { color: var(--text-dimmed); }
+  .cell .n { width: 28px; height: 26px; display: grid; place-items: center; border-radius: var(--radius-dayCell); color: var(--text-tertiary); font-size: var(--font-calendar-size); position: relative; }
+  .cell.today .n { background: var(--calendar-todayBox); color: var(--text-primary); }
+  .cell.hl .n { color: var(--calendar-highlight); font-weight: 600; }
+  .cell.sel { box-shadow: inset 0 0 0 1.5px var(--accent-calendar); }
+  .cell .top { display: flex; align-items: center; gap: 6px; }
+  .cell .wdot { width: 6px; height: 6px; border-radius: var(--radius-pill); margin-left: auto; }
+  .ev { height: 21px; border-radius: 5px; padding: 0 7px; font-size: var(--font-small-size); display: flex; align-items: center; gap: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ev .ic { width: 12px; height: 12px; flex: none; }
+  .ev.ev-deadline { background: var(--status-infoBg); color: var(--calendar-highlight); }
+  .ev.ev-occasion { background: var(--accent-star); color: var(--text-onAccent); }
+  .ev span { overflow: hidden; text-overflow: ellipsis; }
+  .ev.ev-task { background: var(--task-lifestyle-bg); color: var(--task-lifestyle-text); }
+  .ev.ev-work { background: var(--task-work-bg); color: var(--task-work-text); }
+  .cell .more { font-size: var(--font-small-size); color: var(--text-tertiary); padding-left: 2px; }
+
+  .agenda .day-h { display: flex; align-items: baseline; gap: var(--space-s); margin-bottom: var(--space-l); }
+  .agenda .day-h b { font-size: var(--font-section-size); font-weight: var(--font-section-weight); color: var(--text-section); }
+  .ag-item { display: grid; grid-template-columns: 4px 1fr auto; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border-subtle); align-items: start; }
+  .ag-item:first-of-type { border-top: 0; }
+  .ag-item .bar { align-self: stretch; border-radius: 2px; background: var(--bar); }
+  .ag-item b { display: block; color: var(--text-section); font-weight: 600; }
+  .ag-item span { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .ag-item .when { color: var(--text-secondary); font-size: var(--font-small-size); white-space: nowrap; }
+  .up-row { display: flex; align-items: center; gap: var(--space-m); min-height: 42px; border-top: 1px solid var(--border-subtle); }
+  .up-row:first-child { border-top: 0; }
+  .up-row .dd { width: 46px; text-align: center; flex: none; line-height: 1.1; }
+  .up-row .dd b { display: block; font-size: 18px; color: var(--calendar-highlight); font-weight: 600; }
+  .up-row .dd span { font-size: var(--font-small-size); color: var(--text-tertiary); }
+  .up-row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .up-row .in { color: var(--text-tertiary); font-size: var(--font-small-size); white-space: nowrap; }
+
+  .dialog.wide { width: 520px; }
+  .form { display: flex; flex-direction: column; gap: 14px; }
+  .form .two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .kind { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .kind button { border-radius: var(--radius-card); padding: 12px; text-align: left; box-shadow: inset 0 0 0 1px var(--border-control); display: flex; gap: 10px; align-items: flex-start; }
+  .kind button b { display: block; color: var(--text-section); }
+  .kind button span { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .kind button.on { box-shadow: inset 0 0 0 2px var(--accent-calendar); background: var(--status-infoBg); }
+  .kind .mark { width: 26px; height: 26px; border-radius: var(--radius-dayCell); display: grid; place-items: center; flex: none; font-size: var(--font-small-size); font-weight: 600; }
+  .notify { position: absolute; right: 24px; bottom: 24px; width: 340px; background: var(--bg-card); border: 1px solid var(--border-card); border-radius: var(--radius-card);
+    box-shadow: var(--shadow-popover); padding: 14px 16px; display: flex; gap: 12px; z-index: 6; }
+  .notify .ic { color: var(--calendar-highlight); }
+  .notify b { color: var(--text-section); display: block; }
+  .notify p { color: var(--text-secondary); font-size: var(--font-body-size); margin: 2px 0 10px; }
+  .notify .acts { display: flex; gap: 6px; }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Calendar</h1>
+<p class="sheet-note">The month grid is generated from real dates (November 2026 starts on a Sunday, so with Monday-first weeks it needs six rows). Deadlines and occasions are owned by the Calendar module. Workout dots arrive from the Workouts module through a core event, and due tasks from the Tasks module through the same extension point; Calendar never queries their tables (handover 18.3). Reminders use one timer set for the next due event, never polling.</p>
+
+<div class="state-label">A · Month view, Monday 16 Nov selected</div>
+<div class="frame" data-page="calendar" data-title="Calendar" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="toolbar" style="margin-left:var(--space-xl)"><button class="chip">Today</button><div class="seg"><button class="on">Month</button><button>Agenda</button></div></div>'>
+  <div class="main">
+    <div class="cal-layout">
+      <section class="card month-card">
+        <div class="card-head"><i data-icon="calendar"></i><h2 class="card-title">November 2026</h2>
+          <div class="mnav" style="margin-left:var(--space-s)"><button class="icon-btn flat" aria-label="Previous month"><i data-icon="chevronLeft"></i></button><button class="icon-btn flat" aria-label="Next month"><i data-icon="chevronRight"></i></button></div>
+          <div class="legend" style="margin-left:auto">
+            <span><b style="color:var(--calendar-highlight)">16</b>Deadline</span>
+            <span><i data-icon="star" class="lg-star"></i>Occasion</span>
+            <span><i style="background:var(--dot-green)"></i>Workout done</span>
+            <span><i style="background:var(--dot-red)"></i>Workout missed</span>
+          </div>
+          <button class="btn small" style="margin-left:var(--space-m)"><i data-icon="plus"></i>Add</button></div>
+        <div class="mgrid" id="gridA"></div>
+      </section>
+      <div class="col">
+        <section class="card agenda">
+          <div class="day-h"><b>Monday 16 Nov</b><span class="muted">in 2 days</span><button class="card-action" aria-label="Add on this day"><i data-icon="plus"></i></button></div>
+          <div class="ag-item" style="--bar:var(--calendar-highlight)"><i class="bar"></i><div><b>Q4 slide deck to Omar</b><span>Deadline · reminder Sun 20:00 and Mon 09:00</span></div><span class="when">09:30</span></div>
+          <div class="ag-item" style="--bar:var(--task-work-bg)"><i class="bar"></i><div><b>Finish Q4 slide deck</b><span>Task · Work</span></div><span class="when">all day</span></div>
+          <div class="ag-item" style="--bar:var(--accent-workouts)"><i class="bar"></i><div><b>Upper body</b><span>Workout · 4 exercises</span></div><span class="when">planned</span></div>
+        </section>
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Coming up</h2><span class="card-sub" style="margin-left:auto">next 30 days</span></div>
+          <div id="upA"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · Add deadline or occasion (dialog), with recurrence and reminders</div>
+<div class="frame" data-page="calendar" data-title="Calendar" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="toolbar" style="margin-left:var(--space-xl)"><button class="chip">Today</button><div class="seg"><button class="on">Month</button><button>Agenda</button></div></div>'>
+  <div class="main">
+    <div class="cal-layout">
+      <section class="card month-card">
+        <div class="card-head"><i data-icon="calendar"></i><h2 class="card-title">November 2026</h2>
+          <div class="mnav" style="margin-left:var(--space-s)"><button class="icon-btn flat"><i data-icon="chevronLeft"></i></button><button class="icon-btn flat"><i data-icon="chevronRight"></i></button></div>
+          <button class="btn small" style="margin-left:auto"><i data-icon="plus"></i>Add</button></div>
+        <div class="mgrid" id="gridB"></div>
+      </section>
+      <div class="col"><section class="card" style="flex:1"><div class="card-head"><h2 class="card-title">Coming up</h2></div><div id="upB"></div></section></div>
+    </div>
+    <div class="scrim">
+      <div class="dialog wide">
+        <h2>Add to calendar</h2>
+        <div class="form">
+          <div class="kind">
+            <button class="on"><span class="mark" style="color:var(--calendar-highlight);background:var(--bg-card)">16</span><span><b>Deadline</b><span>Something due. Date turns blue.</span></span></button>
+            <button><span class="mark" style="color:var(--accent-star)"><i data-icon="star"></i></span><span><b>Occasion</b><span>Birthday, trip, event. Star on the date.</span></span></button>
+          </div>
+          <div class="field"><label>Title</label><div class="input focus"><input value="Renew residence permit"></div></div>
+          <div class="two">
+            <div class="field"><label>Date</label><div class="dropdown">Thu 26 Nov 2026<i data-icon="calendar"></i></div></div>
+            <div class="field"><label>Time (optional)</label><div class="input"><input placeholder="All day"></div></div>
+          </div>
+          <div class="two">
+            <div class="field"><label>Repeats</label><div class="dropdown">Every year<i data-icon="chevronDown"></i></div></div>
+            <div class="field"><label>Remind me</label><div class="dropdown">1 week before, 1 day before<i data-icon="chevronDown"></i></div></div>
+          </div>
+          <div class="field"><label>Note (optional)</label><div class="input" style="height:60px;align-items:flex-start;padding-top:8px"><input placeholder="Documents to bring, links…"></div></div>
+        </div>
+        <div class="row-end"><button class="btn ghost">Cancel</button><button class="btn" style="--btn-bg:var(--accent-calendar);--btn-fg:var(--text-onAccent)">Add deadline</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">C · Reminder fires (system notification while the app is closed; this in-app card while it is open) + Agenda view</div>
+<div class="frame" data-page="calendar" data-title="Calendar" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="toolbar" style="margin-left:var(--space-xl)"><button class="chip">Today</button><div class="seg"><button>Month</button><button class="on">Agenda</button></div></div>'>
+  <div class="main">
+    <div class="cal-layout" style="grid-template-columns:1fr 340px">
+      <section class="card" style="flex:1">
+        <div class="card-head"><h2 class="card-title">Agenda</h2><span class="card-sub">from today</span>
+          <div class="toolbar" style="margin-left:auto"><button class="chip on">All</button><button class="chip">Deadlines</button><button class="chip">Occasions</button><button class="chip">Workouts</button></div></div>
+        <div id="agendaC"></div>
+      </section>
+      <div class="col"><div data-mk="calendar" data-arg='{"selected":16}' style="width:100%"></div>
+        <div class="legend"><span><b style="color:var(--calendar-highlight)">16</b>Deadline</span><span><i style="background:var(--accent-star)"></i>Occasion</span><span><i style="background:var(--dot-green)"></i>Workout done</span><span><i style="background:var(--dot-red)"></i>Missed</span></div>
+      </div>
+    </div>
+    <div class="notify">
+      <i data-icon="calendar"></i>
+      <div style="flex:1"><b>Tomorrow 09:30: Q4 slide deck to Omar</b><p>Deadline · Mon 16 Nov</p>
+        <div class="acts"><button class="btn small secondary">Snooze 1 h</button><button class="btn small ghost">Open</button><button class="btn small ghost" style="margin-left:auto">Dismiss</button></div></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">D · Empty month (first use)</div>
+<div class="frame" data-page="calendar" data-title="Calendar" data-modules="home,youtube,twitch,calendar">
+  <div class="main">
+    <div class="cal-layout">
+      <section class="card month-card">
+        <div class="card-head"><i data-icon="calendar"></i><h2 class="card-title">November 2026</h2>
+          <div class="mnav" style="margin-left:var(--space-s)"><button class="icon-btn flat"><i data-icon="chevronLeft"></i></button><button class="icon-btn flat"><i data-icon="chevronRight"></i></button></div>
+          <button class="btn small" style="margin-left:auto"><i data-icon="plus"></i>Add</button></div>
+        <div class="mgrid" id="gridD"></div>
+      </section>
+      <div class="col"><section class="card" style="flex:1">
+        <div class="empty" style="margin:auto">
+          <div class="art"><i data-icon="calendar"></i></div>
+          <h3>Nothing planned yet</h3>
+          <p>Add a deadline or an occasion, or double-click any day. Birthdays and yearly dates can repeat.</p>
+          <button class="btn" style="--btn-bg:var(--accent-calendar);--btn-fg:var(--text-onAccent)">Add a date</button>
+        </div></section></div>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  // Events for Nov 2026. kind: deadline | occasion | task | work
+  const EV = {
+    5: [['deadline', 'Electricity bill']], 12: [['deadline', 'Tax filing Q3']], 16: [['deadline', 'Q4 deck to Omar'], ['work', 'Finish Q4 slide deck']],
+    14: [['task', 'Dentist call'], ['task', 'Reply to landlord']], 19: [['deadline', 'Visa photos']], 26: [['occasion', 'Dad’s birthday'], ['deadline', 'Residence permit']],
+    21: [['task', 'Grocery day']], 28: [['task', 'Grocery day']], 7: [['task', 'Grocery day']]
+  };
+  const W = { green: [2, 4, 9, 10, 13], red: [12] };
+  const grid = (sel, events = EV, w = W) => {
+    let h = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(d => `<div class="wd">${d}</div>`).join('');
+    const lead = (new Date(2026, 10, 1).getDay() + 6) % 7, days = 30;
+    for (let i = 0; i < lead; i++) h += `<div class="cell out"><div class="top"><span class="n">${31 - lead + 1 + i}</span></div></div>`;
+    for (let d = 1; d <= days; d++) {
+      const evs = events[d] || [];
+      const c = ['cell']; if (d === 14) c.push('today'); if (evs.some(e => e[0] === 'deadline')) c.push('hl'); if (d === sel) c.push('sel');
+      const dot = w.green.includes(d) ? 'var(--dot-green)' : w.red.includes(d) ? 'var(--dot-red)' : '';
+      const shown = evs.slice(0, 2).map(([k, t]) => `<div class="ev ev-${k}">${k === 'occasion' ? icon('star') : ''}<span>${MK.esc(t)}</span></div>`).join('');
+      h += `<div class="${c.join(' ')}"><div class="top"><span class="n">${d}</span>${dot ? `<i class="wdot" style="background:${dot}" title="${dot.includes('green') ? 'Workout done' : 'Workout missed'}"></i>` : ''}</div>${shown}${evs.length > 2 ? `<span class="more">+${evs.length - 2} more</span>` : ''}</div>`;
+    }
+    const tail = (7 - (lead + days) % 7) % 7;
+    for (let i = 1; i <= tail; i++) h += `<div class="cell out"><div class="top"><span class="n">${i}</span></div></div>`;
+    return h;
+  };
+  document.getElementById('gridA').innerHTML = grid(16);
+  document.getElementById('gridB').innerHTML = grid(26);
+  document.getElementById('gridD').innerHTML = grid(0, {}, { green: [], red: [] });
+
+  const UP = [['16', 'Mon', 'Q4 slide deck to Omar', 'in 2 days'], ['19', 'Thu', 'Visa photos', 'in 5 days'], ['26', 'Thu', 'Residence permit', 'in 12 days'],
+    ['26', 'Thu', 'Dad’s birthday', 'in 12 days', true], ['5', 'Sat', 'Electricity bill (Dec)', 'in 21 days']];
+  const upHtml = UP.map(([n, wd, t, i, star]) => `<div class="up-row"><div class="dd"><b style="${star ? 'color:var(--accent-star)' : ''}">${n}</b><span>${wd}</span></div><span class="grow">${star ? icon('star', 'lg-star') + ' ' : ''}${MK.esc(t)}</span><span class="in">${i}</span></div>`).join('');
+  document.getElementById('upA').innerHTML = upHtml;
+  document.getElementById('upB').innerHTML = upHtml;
+
+  const AG = [
+    ['Today · Sat 14 Nov', [['var(--task-lifestyle-bg)', 'Book dentist appointment', 'Task · Lifestyle', 'all day'], ['var(--task-lifestyle-bg)', 'Reply to landlord', 'Task · Lifestyle', 'all day'], ['var(--accent-workouts)', 'Upper body', 'Workout · planned', '18:00']]],
+    ['Sun 15 Nov', [['var(--border-control)', 'Nothing planned', '', '']]],
+    ['Mon 16 Nov', [['var(--calendar-highlight)', 'Q4 slide deck to Omar', 'Deadline · reminders Sun 20:00, Mon 09:00', '09:30'], ['var(--accent-workouts)', 'Upper body', 'Workout · planned', '']]],
+    ['Thu 19 Nov', [['var(--calendar-highlight)', 'Visa photos', 'Deadline', 'all day']]],
+    ['Thu 26 Nov', [['var(--accent-star)', 'Dad’s birthday', 'Occasion · every year', 'all day'], ['var(--calendar-highlight)', 'Renew residence permit', 'Deadline · every year', 'all day']]]
+  ];
+  document.getElementById('agendaC').innerHTML = AG.map(([d, items]) => `<div style="margin-bottom:14px"><div class="card-title small" style="margin:6px 0 4px;color:var(--text-secondary)">${d}</div>` +
+    items.map(([c, t, s, w]) => `<div class="ag-item" style="--bar:${c}"><i class="bar"></i><div><b style="${s ? '' : 'color:var(--text-tertiary);font-weight:400'}">${t}</b>${s ? `<span>${s}</span>` : ''}</div><span class="when">${w}</span></div>`).join('') + '</div>').join('');
+  document.querySelectorAll('i[data-icon]').forEach(el => { el.outerHTML = icon(el.dataset.icon, el.className); });
+  document.querySelectorAll('.lg-star').forEach(el => { el.style.cssText = 'width:14px;height:14px;color:var(--accent-star)'; });
+</script>
+</body>
+</html>

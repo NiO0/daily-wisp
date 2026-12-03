@@ -1,0 +1,1337 @@
+// The Workouts page (mockup ui/screens/workouts.html A and D): today's session as one card of exercise rows.
+// Each exercise has a set count, a rep range, a tempo and one difficulty setting (weight, angle, a harder
+// variation, one side at a time, or other). Set pills log the reps in one tap; the selected row has a reps
+// stepper. Rust: src/workouts_view.rs.
+import { Scroller } from "scroll.slint";
+import { Theme, Tok } from "tokens.slint";
+import { Squishy, TextField, OutlineButton, BackLink, WeekLayout, Feel } from "common.slint";
+import { Chip } from "feed.slint";
+import { AccentButton, GhostButton } from "import.slint";
+
+export struct ExerciseData {
+    id: int,
+    name: string,
+    // Difficulty as shown: "Diamond", "10 kg", "30°", "One arm". Empty for none.
+    tag: string,
+    // "3 × 6–10"
+    target: string,
+    tempo: string,
+    sets: int,
+    // The rep range, for the slider's target band.
+    rep-min: int,
+    rep-max: int,
+    // Reps of each set logged today, in order.
+    logged: [int],
+    done: bool,
+    // "Last time: 10, 10, 9", or empty.
+    last: string,
+    // Suggested reps for the next set (what one tap logs on the home widget).
+    next: int,
+}
+
+// A progression proposal above today's session (mockup B).
+export struct ProposalData {
+    id: int,
+    // 0 step up, 1 ease back, 2 at the top but the rule has nowhere to go
+    kind: int,
+    // "Push-ups: all sets at 10 for 2 sessions. Ready for the next step?"
+    title: string,
+    // "Diamond, 3 × 6–10" → "Archer, 3 × 6–10"
+    from: string,
+    to: string,
+    // "Rule: next level after 2 sessions at the top"
+    rule: string,
+}
+
+// One entry of an exercise's change history (applied, went back, held, edited).
+export struct ChangeData {
+    // "Sat 14 Nov"
+    date: string,
+    // "Diamond, 3 × 6–10 → Archer, 3 × 6–10"
+    text: string,
+    reason: string,
+    // "Applied", "Went back", "Held", "Edited", "Undone"
+    status: string,
+}
+
+// One exercise in the Progress card.
+export struct ProgressRow {
+    id: int,
+    name: string,
+    // "Diamond · best set"
+    sub: string,
+    // Sparkline of the best set per session, as path commands in a 100 × 30 box.
+    spark: string,
+    // Best set at the current level.
+    best: int,
+    // "+1 this week", or empty.
+    delta: string,
+    // A personal record this week.
+    record: bool,
+    changes: [ChangeData],
+}
+
+// One day of the "This Week" strip, Monday first.
+export struct WeekDay {
+    name: string,
+    date: string,
+    // "3 ex" or "Rest"
+    plan: string,
+    // 0 nothing, 1 trained (green dot), 2 planned and missed (red dot)
+    state: int,
+    today: bool,
+    // 0 Monday .. 6 Sunday (the strip follows the week layout).
+    weekday: int,
+}
+
+export global Workouts {
+    // Today's session, or the plan of the week day being viewed.
+    in property <[ExerciseData]> exercises;
+    // Always today's session (the home widget; empty on a rest day hides it).
+    in property <[ExerciseData]> today;
+    // Asks the shell to open the Workouts page.
+    callback open-page();
+    // "Today’s Session", "Today" (rest day), "Tuesday 17 Nov", "No plan yet".
+    in property <string> heading;
+    // The week day shown instead of today (index into `week`), or -1 for today.
+    in property <int> viewing: -1;
+    callback view-day(int);
+    in property <int> done-count;
+    // Exercises in the whole plan (0 shows "No plan yet").
+    in property <int> plan-count;
+    // Nothing planned today: "Next session: Monday 16 Nov · 3 exercises."
+    in property <string> next-session;
+    // Shows the next session's exercises today.
+    callback train-anyway();
+    in property <[WeekDay]> week;
+    in property <int> week-done;
+    in property <int> week-planned;
+
+    // Progress card: weeks in a row with a session, reps this week, records this week.
+    in property <int> streak;
+    in property <int> reps-week;
+    in property <int> records-week;
+    in property <[ProgressRow]> progress;
+    // 0 the last 8 weeks, 1 the last year.
+    in property <int> progress-range;
+    callback set-progress-range(int);
+    // The row showing its change history (0 = none).
+    in-out property <int> expanded;
+    // The row with the reps stepper (0 = none), and the reps it will log.
+    in-out property <int> selected;
+    in-out property <int> pending-reps;
+    // The exercise whose newest set pill plays its fill animation (Slint only; cleared by the next select).
+    in-out property <int> just-logged;
+    callback select(int);
+    // Logs one set of the exercise with these reps.
+    callback log-set(int, int);
+    // Removes the exercise's last set logged today.
+    callback unlog(int);
+
+    // Progression: proposals, and the undo bar after applying one ("Push-ups moved to Archer").
+    in property <[ProposalData]> proposals;
+    callback apply(int);
+    callback hold(int);
+    in property <string> undo-text;
+    in property <int> undo-id;
+    callback undo(int);
+
+    // The add / edit form. `form-id` 0 adds a new exercise.
+    in-out property <bool> form-open;
+    in-out property <int> form-id;
+    in-out property <string> form-name;
+    in-out property <int> form-sets: 3;
+    in-out property <int> form-rep-min: 6;
+    in-out property <int> form-rep-max: 10;
+    in-out property <string> form-tempo;
+    // Index into the difficulty kinds: 0 none, 1 weight, 2 angle, 3 variation, 4 one side, 5 other.
+    in-out property <int> form-kind;
+    in-out property <string> form-value;
+    // Progression rule: 0 add reps, 1 add a set, 2 next level, 3 add weight; sessions at the top first.
+    in-out property <int> form-step;
+    in-out property <int> form-sessions: 2;
+    in-out property <string> form-levels;
+    in-out property <string> form-weight-step;
+    // A difficulty chip was picked (a new exercise takes the step that fits it).
+    callback kind-picked(int);
+    // Training days, Monday first.
+    in property <[bool]> form-days;
+    callback form-toggle-day(int);
+    in-out property <string> form-error;
+    in-out property <bool> form-confirm-remove;
+    callback new-exercise();
+    callback edit(int);
+    callback save();
+    callback cancel-form();
+    callback remove(int);
+}
+
+// Difficulty kind names and hints, by `form-kind`.
+global Kinds {
+    out property <[string]> names: ["None", "Weight", "Angle", "Variation", "One side", "Other"];
+    public pure function hint(k: int) -> string {
+        k == 1 ? "10 (kg) or 10 kg dumbbell" : k == 2 ? "30 (°) or Feet elevated" : k == 3 ? "Diamond, Archer, 3 s pause…"
+            : k == 4 ? "One arm, One leg (optional)" : "Weighted vest, on rings…"
+    }
+}
+
+// A set slot, shaped like the app's chips. 0 logged (filled; the last one undoes on tap), 1 next
+// (outlined, shows the reps it will log), 2 later (quiet). A `fresh` pill fills from the left and its
+// number pops in: the set just submitted.
+component SetPill inherits Squishy {
+    in property <int> kind;
+    in property <string> text;
+    in property <length> slot: 60px;
+    in property <bool> fresh;
+    // The last logged set: hover says that a tap takes it back.
+    in property <bool> undoable;
+    // `fresh` holds these at the start until the timer below clears it; then they spring to 1.
+    property <float> fill: root.fresh ? 0 : 1;
+    property <float> pop: root.fresh ? 0.4 : 1;
+    animate fill { duration: 380ms; easing: cubic-bezier(0.2, 0.9, 0.25, 1); }
+    animate pop { duration: 560ms; delay: 140ms; easing: Feel.release; }
+    width: max(root.slot, label.preferred-width + 24px);
+    height: 30px;
+    depth: 0.88;
+    enabled: root.kind == 1 || (root.kind == 0 && root.undoable);
+    border-radius: self.height / 2;
+    border-width: root.kind == 1 ? 1.5px : 1px;
+    border-color: root.kind == 1 ? Theme.c.accent-workouts : root.kind == 0 ? Theme.c.accent-workouts : Theme.c.border-subtle;
+    background: root.kind == 2 ? transparent : root.kind == 1 && self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    if root.kind == 0: Rectangle {
+        x: 0;
+        width: parent.width * root.fill;
+        height: parent.height;
+        border-radius: self.height / 2;
+        background: root.has-hover && root.undoable ? Theme.c.accent-workouts.darker(12%) : Theme.c.accent-workouts;
+    }
+    label := Text {
+        text: root.kind == 0 && root.undoable && root.has-hover && root.slot >= 56px ? "Undo" : root.text;
+        color: root.kind == 0 ? Theme.c.text-on-accent : root.kind == 1 ? Theme.c.accent-workouts : Theme.c.text-dimmed;
+        font-size: Tok.font-body-size;
+        font-weight: root.kind == 2 ? 400 : 600;
+        transform-scale: root.pop;
+    }
+    // One frame after the pill appears, release it into its fill.
+    Timer {
+        running: root.fresh;
+        interval: 30ms;
+        triggered => { Workouts.just-logged = 0; }
+    }
+}
+
+component StepButton inherits Squishy {
+    in property <string> text;
+    width: 24px;
+    height: 24px;
+    depth: 0.8;
+    border-radius: 12px;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    Text { text: root.text; color: Theme.c.text-section; font-size: 15px; }
+}
+
+// "−  10 reps  +"
+component Stepper inherits Rectangle {
+    in-out property <int> value;
+    in property <int> lo: 1;
+    in property <int> hi: 200;
+    in property <string> unit;
+    height: 30px;
+    width: row.preferred-width;
+    border-radius: Tok.radius-button;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    background: Theme.c.bg-card;
+    row := HorizontalLayout {
+        padding-left: 3px;
+        padding-right: 3px;
+        alignment: center;
+        VerticalLayout {
+            alignment: center;
+            StepButton {
+                text: "−";
+                enabled: root.value > root.lo;
+                clicked => { root.value = max(root.lo, root.value - 1); }
+            }
+        }
+        Text {
+            min-width: 48px;
+            text: root.unit == "" ? "\{root.value}" : "\{root.value} \{root.unit}";
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            color: Theme.c.text-body;
+        }
+        VerticalLayout {
+            alignment: center;
+            StepButton {
+                text: "+";
+                enabled: root.value < root.hi;
+                clicked => { root.value = min(root.hi, root.value + 1); }
+            }
+        }
+    }
+}
+
+// Reps for the next set. Drag the knob, click the track, or turn the wheel; one detent per rep. The
+// exercise's rep range is a band on the track, and the knob rings in the accent while inside it. The knob
+// presses in while held and its number bumps at each rep, like the focus dial.
+component RepSlider inherits Rectangle {
+    in-out property <int> value;
+    in property <int> lo: 1;
+    in property <int> hi: 20;
+    in property <int> band-lo;
+    in property <int> band-hi;
+    property <length> knob: 40px;
+    property <length> travel: root.width - root.knob;
+    property <float> step: root.travel / 1px / max(1, root.hi - root.lo);
+    // Moving with the pointer: the knob follows tightly; a click or wheel turn springs it there.
+    property <bool> sliding;
+    property <bool> bumped;
+    property <bool> in-band: root.value >= root.band-lo && root.value <= root.band-hi;
+    property <length> knob-x: root.at(root.value) - root.knob / 2;
+    animate knob-x {
+        duration: root.sliding ? 60ms : 420ms;
+        easing: root.sliding ? ease-out : Feel.release;
+    }
+    height: 44px;
+    min-width: 180px;
+
+    pure function at(v: int) -> length {
+        root.knob / 2 + root.step * 1px * (clamp(v, root.lo, root.hi) - root.lo)
+    }
+    function pick(x: length) {
+        root.value = clamp(round((x - root.knob / 2) / 1px / root.step) + root.lo, root.lo, root.hi);
+    }
+    changed value => {
+        root.bumped = true;
+        bump.running = false;
+        bump.running = true;
+    }
+    bump := Timer {
+        interval: 80ms;
+        running: false;
+        triggered => {
+            root.bumped = false;
+            self.running = false;
+        }
+    }
+
+    // Track
+    Rectangle {
+        y: 4px;
+        height: 36px;
+        border-radius: self.height / 2;
+        background: Theme.c.bg-card;
+        border-width: 1px;
+        border-color: Theme.c.border-card;
+        clip: true;
+        // Fill up to the knob.
+        Rectangle {
+            x: 0;
+            width: root.knob-x + root.knob / 2;
+            background: Theme.c.accent-workouts.transparentize(78%);
+        }
+        // Target range
+        Rectangle {
+            x: root.at(root.band-lo) - root.step * 0.5px;
+            width: root.at(root.band-hi) - root.at(root.band-lo) + root.step * 1px;
+            background: Theme.c.accent-workouts.transparentize(root.in-band ? 80% : 88%);
+            animate background { duration: 200ms; }
+        }
+        // A tick per rep (every fifth only on long ranges), lit up to the knob.
+        for i in root.hi - root.lo + 1: Rectangle {
+            property <int> v: root.lo + i;
+            property <bool> five: mod(self.v, 5) == 0;
+            property <bool> edge: self.v == root.band-lo || self.v == root.band-hi;
+            visible: root.hi - root.lo <= 40 || self.five;
+            // Whole pixels, or thin ticks blur into smudges.
+            width: 2px;
+            height: self.edge ? 16px : self.five ? 12px : 8px;
+            x: round((root.at(self.v) - self.width / 2) / 1px) * 1px;
+            y: round((parent.height - self.height) / 2 / 1px) * 1px;
+            border-radius: 1px;
+            background: self.v <= root.value ? (self.edge ? Theme.c.accent-workouts : Theme.c.text-section) : Theme.c.text-muted;
+        }
+    }
+    // Knob
+    Rectangle {
+        property <float> press: ta.pressed ? 0.92 : 1;
+        animate press {
+            duration: ta.pressed ? Feel.press-time : Feel.release-time;
+            easing: ta.pressed ? ease-out : Feel.release;
+        }
+        x: root.knob-x;
+        y: 2px;
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: Theme.c.bg-card;
+        border-width: root.in-band ? 2px : 1px;
+        border-color: root.in-band ? Theme.c.accent-workouts : Theme.c.border-card;
+        drop-shadow-blur: ta.pressed ? 3px : 9px;
+        drop-shadow-offset-y: ta.pressed ? 1px : 3px;
+        drop-shadow-color: Theme.c.shadow-card.color;
+        animate drop-shadow-blur, drop-shadow-offset-y { duration: 160ms; easing: ease-out; }
+        transform-scale: self.press;
+        Text {
+            text: root.value;
+            font-size: 15px;
+            font-weight: 700;
+            color: root.in-band ? Theme.c.accent-workouts : Theme.c.text-section;
+            transform-scale: root.bumped ? 1.28 : 1;
+            animate transform-scale { duration: 80ms; easing: ease-out; }
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: self.pressed ? MouseCursor.grabbing : MouseCursor.grab;
+        changed pressed => {
+            if self.pressed {
+                root.pick(self.pressed-x);
+            } else {
+                root.sliding = false;
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.sliding = true;
+                root.pick(self.mouse-x);
+            }
+        }
+        scroll-event(e) => {
+            if e.delta-y == 0 { return reject; }
+            root.value = clamp(root.value + (e.delta-y > 0 ? 1 : -1), root.lo, root.hi);
+            accept
+        }
+    }
+}
+
+component FieldLabel inherits Text {
+    width: 78px;
+    vertical-alignment: center;
+    color: Theme.c.text-tertiary;
+}
+
+component ExerciseForm inherits Rectangle {
+    background: Theme.c.bg-card;
+    border-width: 1.5px;
+    border-color: Theme.c.accent-workouts;
+    border-radius: Tok.radius-card;
+    VerticalLayout {
+        padding: 16px;
+        padding-left: 18px;
+        spacing: 12px;
+        Text {
+            text: Workouts.form-id == 0 ? "New exercise" : "Edit exercise";
+            font-weight: 600;
+            color: Theme.c.text-section;
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            FieldLabel { text: "Name"; }
+            TextField {
+                horizontal-stretch: 1;
+                text <=> Workouts.form-name;
+                placeholder: "Push-ups";
+                accepted => { Workouts.save(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            alignment: start;
+            FieldLabel { text: "Sets"; }
+            Stepper { value <=> Workouts.form-sets; hi: 10; }
+            Rectangle { width: 18px; }
+            Text { text: "Reps"; vertical-alignment: center; color: Theme.c.text-tertiary; }
+            Stepper { value <=> Workouts.form-rep-min; }
+            Text { text: "to"; vertical-alignment: center; color: Theme.c.text-tertiary; }
+            Stepper { value <=> Workouts.form-rep-max; }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            FieldLabel { text: "Tempo"; }
+            TextField {
+                width: 140px;
+                text <=> Workouts.form-tempo;
+                placeholder: "3-1-1";
+                accepted => { Workouts.save(); }
+            }
+            Text {
+                text: "seconds down · pause · up. Leave empty for none.";
+                vertical-alignment: center;
+                color: Theme.c.text-tertiary;
+            }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            FieldLabel { text: "Difficulty"; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for name[i] in Kinds.names: Chip {
+                    text: name;
+                    on: Workouts.form-kind == i;
+                    clicked => {
+                        Workouts.form-kind = i;
+                        Workouts.kind-picked(i);
+                    }
+                }
+            }
+        }
+        if Workouts.form-kind != 0: HorizontalLayout {
+            spacing: Tok.space-s;
+            FieldLabel { text: ""; }
+            TextField {
+                horizontal-stretch: 1;
+                text <=> Workouts.form-value;
+                placeholder: Kinds.hint(Workouts.form-kind);
+                accepted => { Workouts.save(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            FieldLabel { text: "Progress"; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for name[i] in ["Add reps", "Add a set", "Next level", "Add weight"]: Chip {
+                    text: name;
+                    on: Workouts.form-step == i;
+                    clicked => { Workouts.form-step = i; }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            alignment: start;
+            FieldLabel { text: ""; }
+            Text { text: "after"; vertical-alignment: center; color: Theme.c.text-tertiary; }
+            Stepper { value <=> Workouts.form-sessions; hi: 4; }
+            Text {
+                text: Workouts.form-sessions == 1 ? "session with every set at the top of the range" : "sessions in a row with every set at the top of the range";
+                vertical-alignment: center;
+                color: Theme.c.text-tertiary;
+            }
+        }
+        if Workouts.form-step == 2: HorizontalLayout {
+            spacing: Tok.space-s;
+            FieldLabel { text: ""; }
+            TextField {
+                horizontal-stretch: 1;
+                text <=> Workouts.form-levels;
+                placeholder: "Next levels, easiest first: Archer; One-arm assisted";
+                accepted => { Workouts.save(); }
+            }
+        }
+        if Workouts.form-step == 3: HorizontalLayout {
+            spacing: Tok.space-s;
+            alignment: start;
+            FieldLabel { text: ""; }
+            TextField {
+                width: 80px;
+                text <=> Workouts.form-weight-step;
+                placeholder: "2.5";
+                accepted => { Workouts.save(); }
+            }
+            Text { text: "kg per step"; vertical-alignment: center; color: Theme.c.text-tertiary; }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            FieldLabel { text: "Days"; }
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                for d[c] in WeekLayout.days: Chip {
+                    text: WeekLayout.names[c];
+                    on: Workouts.form-days[d];
+                    clicked => { Workouts.form-toggle-day(d); }
+                }
+            }
+        }
+        if Workouts.form-error != "": Text {
+            text: Workouts.form-error;
+            color: Theme.c.status-error;
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            AccentButton {
+                text: Workouts.form-id == 0 ? "Add exercise" : "Save";
+                accent: Theme.c.accent-workouts;
+                clicked => { Workouts.save(); }
+            }
+            GhostButton {
+                text: "Cancel";
+                clicked => { Workouts.cancel-form(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if Workouts.form-id != 0 && !Workouts.form-confirm-remove: GhostButton {
+                text: "Remove";
+                clicked => { Workouts.form-confirm-remove = true; }
+            }
+            if Workouts.form-id != 0 && Workouts.form-confirm-remove: HorizontalLayout {
+                spacing: Tok.space-s;
+                Text {
+                    text: "Remove from the plan? Logged sets stay.";
+                    vertical-alignment: center;
+                    color: Theme.c.text-tertiary;
+                }
+                AccentButton {
+                    text: "Remove";
+                    accent: Theme.c.status-error;
+                    clicked => { Workouts.remove(Workouts.form-id); }
+                }
+            }
+        }
+    }
+}
+
+component ExerciseRow inherits Rectangle {
+    in property <ExerciseData> ex;
+    // Viewing another day's plan: no logging, just Edit.
+    property <bool> plan: Workouts.viewing >= 0;
+    property <bool> selected: !root.plan && Workouts.selected == root.ex.id;
+    property <int> count: root.ex.logged.length;
+    background: Theme.c.bg-inset;
+    border-radius: Tok.radius-card;
+    border-width: root.selected ? 1.5px : 0;
+    border-color: Theme.c.accent-workouts;
+    // The set that finished the exercise: the check springs in.
+    property <float> check-pop: root.ex.done && Workouts.just-logged == root.ex.id ? 0.2 : 1;
+    animate check-pop { duration: 620ms; delay: 260ms; easing: Feel.release; }
+
+    function submit() {
+        Workouts.just-logged = root.ex.id;
+        Workouts.log-set(root.ex.id, Workouts.pending-reps);
+    }
+    TouchArea {
+        enabled: !root.plan;
+        clicked => { Workouts.select(root.ex.id); }
+    }
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            Text {
+                text: root.ex.name;
+                font-weight: 600;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            if root.ex.done: Text {
+                text: "✓";
+                font-weight: 700;
+                color: Theme.c.accent-workouts;
+                vertical-alignment: center;
+                transform-scale: root.check-pop;
+            }
+            if root.ex.tag != "": Text {
+                text: root.ex.tag;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.ex.tempo == "" ? root.ex.target : "\{root.ex.target}  ·  tempo \{root.ex.tempo}";
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+            if root.plan || root.selected: GhostButton {
+                height: 30px;
+                text: "Edit";
+                clicked => { Workouts.edit(root.ex.id); }
+            }
+        }
+        if !root.plan: HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for reps[i] in root.ex.logged: SetPill {
+                kind: 0;
+                text: reps;
+                // Only the last logged set undoes.
+                undoable: i == root.count - 1;
+                fresh: i == root.count - 1 && Workouts.just-logged == root.ex.id;
+                clicked => { Workouts.unlog(root.ex.id); }
+            }
+            if !root.ex.done: SetPill {
+                kind: 1;
+                text: root.selected ? "\{Workouts.pending-reps}" : "Set \{root.count + 1}";
+                clicked => {
+                    if root.selected {
+                        root.submit();
+                    } else {
+                        Workouts.select(root.ex.id);
+                    }
+                }
+            }
+            for i in max(0, root.ex.sets - root.count - 1): SetPill {
+                kind: 2;
+                text: "Set \{root.count + 2 + i}";
+            }
+            Rectangle { horizontal-stretch: 1; }
+            if root.ex.last != "": Text {
+                text: root.ex.last;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+        }
+        // Slide to the reps done, Submit: the next set pill fills.
+        if root.selected: HorizontalLayout {
+            spacing: Tok.space-m;
+            Text {
+                min-width: 56px;
+                text: root.ex.done ? "Extra set" : "Set \{root.count + 1}";
+                vertical-alignment: center;
+                color: Theme.c.text-tertiary;
+            }
+            RepSlider {
+                horizontal-stretch: 1;
+                value <=> Workouts.pending-reps;
+                lo: 1;
+                hi: max(root.ex.rep-max + max(5, floor(root.ex.rep-max / 2)), root.ex.next + 3);
+                band-lo: root.ex.rep-min;
+                band-hi: root.ex.rep-max;
+            }
+            VerticalLayout {
+                alignment: center;
+                AccentButton {
+                    height: 40px;
+                    min-width: 104px;
+                    text: "Submit";
+                    accent: Theme.c.accent-workouts;
+                    clicked => { root.submit(); }
+                }
+            }
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+}
+
+component ProposalBanner inherits Rectangle {
+    in property <ProposalData> p;
+    background: root.p.kind == 1 ? Theme.c.status-warning-bg : Theme.c.status-success-bg;
+    border-radius: Tok.radius-card;
+    VerticalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 8px;
+        Text {
+            text: root.p.title;
+            font-weight: 600;
+            color: root.p.kind == 1 ? Theme.c.status-warning : Theme.c.status-success;
+            wrap: word-wrap;
+        }
+        if root.p.kind != 2: HorizontalLayout {
+            spacing: Tok.space-s;
+            alignment: start;
+            Text { text: root.p.from; color: Theme.c.text-tertiary; }
+            Text { text: "→"; color: Theme.c.text-tertiary; }
+            Text { text: root.p.to; font-weight: 600; color: Theme.c.text-section; }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            if root.p.kind == 0: AccentButton {
+                height: 30px;
+                text: "Apply";
+                accent: Theme.c.status-success;
+                clicked => { Workouts.apply(root.p.id); }
+            }
+            if root.p.kind == 1: AccentButton {
+                height: 30px;
+                text: "Go back";
+                accent: Theme.c.status-warning;
+                clicked => { Workouts.apply(root.p.id); }
+            }
+            if root.p.kind == 2: AccentButton {
+                height: 30px;
+                text: "Edit";
+                accent: Theme.c.status-success;
+                clicked => { Workouts.edit(root.p.id); }
+            }
+            GhostButton {
+                height: 30px;
+                text: root.p.kind == 1 ? "Keep trying" : "Hold this level";
+                clicked => { Workouts.hold(root.p.id); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.p.rule;
+                font-size: 12px;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+        }
+    }
+}
+
+// "✓ Push-ups moved to Archer, 3 × 6–10   Undo"
+component UndoBar inherits Rectangle {
+    height: 40px;
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-tooltip;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 6px;
+        spacing: Tok.space-s;
+        Text { text: "✓  " + Workouts.undo-text; color: Theme.c.text-tooltip; vertical-alignment: center; }
+        Squishy {
+            width: 60px;
+            depth: 0.9;
+            border-radius: Tok.radius-button;
+            background: self.has-hover ? Theme.c.bg-tooltip.brighter(40%) : transparent;
+            undo-label := Text {
+                text: "Undo";
+                font-weight: 600;
+                color: Theme.c.accent-home-soft;
+                vertical-alignment: center;
+            }
+            clicked => { Workouts.undo(Workouts.undo-id); }
+        }
+    }
+}
+
+// One day of the week strip; click to see that day's plan.
+component DayCellView inherits Squishy {
+    in property <WeekDay> day;
+    in property <bool> viewed;
+    depth: 0.92;
+    height: 74px;
+    border-radius: Tok.radius-button;
+    border-width: root.day.today || root.viewed ? 1.5px : 1px;
+    border-color: root.viewed ? Theme.c.accent-workouts : root.day.today ? Theme.c.text-section : Theme.c.border-subtle;
+    background: root.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    VerticalLayout {
+        padding-top: 7px;
+        padding-bottom: 6px;
+        spacing: 2px;
+        Text { text: root.day.name; font-size: 11px; horizontal-alignment: center; color: Theme.c.text-tertiary; }
+        Text { text: root.day.date; font-weight: 600; horizontal-alignment: center; color: Theme.c.text-section; }
+        Text { text: root.day.plan; font-size: 11px; horizontal-alignment: center; color: Theme.c.text-tertiary; }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 5px;
+                height: 5px;
+                border-radius: 2.5px;
+                background: root.day.state == 1 ? Theme.c.status-success : root.day.state == 2 ? Theme.c.status-error : transparent;
+            }
+        }
+    }
+}
+
+component WeekCard inherits Card {
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 19px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 28px;
+            Text {
+                text: "This Week";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: "\{Workouts.week-done} of \{Workouts.week-planned} sessions";
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            for d[i] in Workouts.week: DayCellView {
+                horizontal-stretch: 1;
+                day: d;
+                viewed: Workouts.viewing == d.weekday;
+                clicked => { Workouts.view-day(d.today ? -1 : d.weekday); }
+            }
+        }
+    }
+}
+
+component Tile inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    height: 58px;
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-inset;
+    VerticalLayout {
+        padding-left: 10px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 2px;
+        Text { text: root.label; font-size: 11px; color: Theme.c.text-tertiary; }
+        Text { text: root.value; font-size: 18px; color: Theme.c.text-section; }
+    }
+}
+
+component RangeToggle inherits Rectangle {
+    height: 26px;
+    width: row.preferred-width + 4px;
+    border-radius: 13px;
+    background: Theme.c.bg-inset;
+    row := HorizontalLayout {
+        x: 2px;
+        y: 2px;
+        height: 22px;
+        for name[i] in ["8 weeks", "Year"]: Squishy {
+            width: label.preferred-width + 18px;
+            depth: 0.92;
+            border-radius: 11px;
+            background: Workouts.progress-range == i ? Theme.c.bg-card : transparent;
+            label := Text {
+                text: name;
+                font-size: 12px;
+                color: Workouts.progress-range == i ? Theme.c.text-section : Theme.c.text-tertiary;
+            }
+            clicked => { Workouts.set-progress-range(i); }
+        }
+    }
+}
+
+component ProgressRowView inherits VerticalLayout {
+    in property <ProgressRow> item;
+    property <bool> open: Workouts.expanded == root.item.id;
+    spacing: 6px;
+    Squishy {
+        depth: 0.98;
+        height: 48px;
+        border-radius: Tok.radius-button;
+        background: self.has-hover ? Theme.c.bg-hover : transparent;
+        clicked => { Workouts.expanded = root.open ? 0 : root.item.id; }
+        HorizontalLayout {
+            padding-left: 4px;
+            padding-right: 4px;
+            spacing: 8px;
+            VerticalLayout {
+                width: 104px;
+                alignment: center;
+                spacing: 1px;
+                HorizontalLayout {
+                    spacing: 4px;
+                    Text {
+                        text: root.item.name;
+                        font-weight: 600;
+                        color: Theme.c.text-section;
+                        overflow: elide;
+                    }
+                    if root.item.record: Text {
+                        text: "PR";
+                        font-size: 11px;
+                        font-weight: 600;
+                        color: Theme.c.accent-home;
+                        vertical-alignment: center;
+                    }
+                }
+                Text {
+                    text: root.item.sub;
+                    font-size: 11px;
+                    color: Theme.c.text-tertiary;
+                    overflow: elide;
+                }
+            }
+            Path {
+                horizontal-stretch: 1;
+                height: 30px;
+                viewbox-width: 100;
+                viewbox-height: 30;
+                commands: root.item.spark;
+                stroke: Theme.c.accent-workouts;
+                stroke-width: 1.5px;
+            }
+            VerticalLayout {
+                width: 62px;
+                alignment: center;
+                Text {
+                    text: root.item.best;
+                    font-weight: 600;
+                    horizontal-alignment: right;
+                    color: Theme.c.text-section;
+                }
+                if root.item.delta != "": Text {
+                    text: root.item.delta;
+                    font-size: 11px;
+                    horizontal-alignment: right;
+                    color: Theme.c.status-success;
+                }
+            }
+        }
+    }
+    if root.open: VerticalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-bottom: 6px;
+        spacing: 8px;
+        if root.item.changes.length == 0: Text {
+            text: "No changes yet. Proposals you apply or hold show up here.";
+            font-size: 12px;
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        for c in root.item.changes: HorizontalLayout {
+            spacing: 8px;
+            Text {
+                width: 70px;
+                text: c.date;
+                font-size: 12px;
+                color: Theme.c.text-tertiary;
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                Text { text: c.text; font-size: 12px; color: Theme.c.text-section; wrap: word-wrap; }
+                Text { text: c.reason; font-size: 11px; color: Theme.c.text-tertiary; wrap: word-wrap; }
+            }
+            Text {
+                text: c.status;
+                font-size: 11px;
+                color: c.status == "Applied" ? Theme.c.status-success : c.status == "Went back" ? Theme.c.status-warning : Theme.c.text-tertiary;
+            }
+        }
+    }
+}
+
+component ProgressCard inherits Card {
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 16px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 28px;
+            Text {
+                text: "Progress";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            VerticalLayout {
+                alignment: center;
+                RangeToggle { }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            Tile { horizontal-stretch: 1; label: "Streak"; value: "\{Workouts.streak} wk"; }
+            Tile { horizontal-stretch: 1; label: "Reps this week"; value: Workouts.reps-week; }
+            Tile { horizontal-stretch: 1; label: "New records"; value: Workouts.records-week; }
+        }
+        if Workouts.progress.length == 0: Text {
+            text: "Log a few sessions to see your best sets here.";
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            spacing: 2px;
+            for r in Workouts.progress: ProgressRowView { item: r; }
+        }
+    }
+}
+
+// One exercise on the home widget: name, difficulty, target, and the set pills.
+component WidgetTile inherits Rectangle {
+    in property <ExerciseData> ex;
+    property <int> count: root.ex.logged.length;
+    background: Theme.c.bg-inset;
+    border-radius: Tok.radius-card;
+    clip: true;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: root.ex.done ? root.ex.name + " ✓" : root.ex.name;
+                font-weight: 600;
+                color: Theme.c.text-section;
+                overflow: elide;
+            }
+            if root.ex.tag != "": Text {
+                text: root.ex.tag;
+                font-size: 12px;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.ex.target;
+                font-size: 12px;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for reps[i] in root.ex.logged: SetPill {
+                kind: 0;
+                slot: 44px;
+                text: reps;
+                undoable: i == root.count - 1;
+                fresh: i == root.count - 1 && Workouts.just-logged == root.ex.id;
+                clicked => { Workouts.unlog(root.ex.id); }
+            }
+            if !root.ex.done: SetPill {
+                kind: 1;
+                slot: 44px;
+                text: "+";
+                clicked => {
+                    Workouts.just-logged = root.ex.id;
+                    Workouts.log-set(root.ex.id, root.ex.next);
+                }
+            }
+            for i in max(0, root.ex.sets - root.count - 1): SetPill {
+                kind: 2;
+                slot: 44px;
+                text: "–";
+            }
+        }
+    }
+}
+
+// The home page's "Today’s Workout" card (mockup ui/screens/home.html B). Shown by the shell only
+// while today has a session; it is the module's home widget (handover 15, 18.2).
+export component WorkoutsWidget inherits Card {
+    // Three widgets share the row: a shorter header so the row fits the column.
+    in property <bool> compact;
+    property <length> gap: 10px;
+    property <length> tile-h: 84px;
+    // Sharing the row with another widget leaves about half the width: one column then.
+    property <int> cols: self.width > 640px ? 3 : self.width > 560px ? 2 : 1;
+    property <length> tile-w: (self.width - 38px - (self.cols - 1) * self.gap) / self.cols;
+    property <int> rows: ceil(Workouts.today.length / self.cols);
+    property <int> done: Workouts.done-count;
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 18px;
+        padding-left: 19px;
+        padding-right: 19px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 28px;
+            spacing: Tok.space-s;
+            Text {
+                text: "Today’s Workout";
+                font-size: Tok.font-section-size;
+                color: Theme.c.text-section;
+                vertical-alignment: center;
+            }
+            if !root.compact: Text {
+                text: "\{root.done} of \{Workouts.today.length} done";
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton {
+                height: 28px;
+                text: root.compact ? "Open" : "Open Workouts";
+                clicked => { Workouts.open-page(); }
+            }
+        }
+        Rectangle {
+            height: root.rows * (root.tile-h + root.gap) - root.gap;
+            for ex[i] in Workouts.today: WidgetTile {
+                x: mod(i, root.cols) * (root.tile-w + root.gap);
+                y: floor(i / root.cols) * (root.tile-h + root.gap);
+                width: root.tile-w;
+                height: root.tile-h;
+                ex: ex;
+            }
+        }
+        Text {
+            text: "Tap the outlined set to log the suggested reps. Tap the last filled set to undo.";
+            font-size: 12px;
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+    }
+}
+
+export component WorkoutsPage inherits Rectangle {
+    property <int> total: Workouts.exercises.length;
+    property <bool> today: Workouts.viewing < 0;
+    // The week card sits beside the session when there is room, above it otherwise.
+    property <bool> two-col: root.width >= 1150px;
+    Scroller {
+        VerticalLayout {
+            padding-top: 22px;
+            padding-bottom: 24px;
+            spacing: Tok.space-widget-gap;
+            alignment: start;
+            if !root.two-col && Workouts.plan-count > 0: HorizontalLayout {
+                alignment: start;
+                WeekCard { width: min(800px, root.width); }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: Tok.space-widget-gap;
+                Card {
+                    width: min(800px, root.width - (root.two-col ? 313px + Tok.space-widget-gap : 0));
+                    VerticalLayout {
+                        padding-top: 22px;
+                        padding-bottom: 18px;
+                        padding-left: 19px;
+                        padding-right: 19px;
+                        spacing: 10px;
+                        HorizontalLayout {
+                            spacing: Tok.space-s;
+                            height: 28px;
+                            Text {
+                                text: Workouts.heading;
+                                font-size: Tok.font-section-size;
+                                color: Theme.c.text-section;
+                                vertical-alignment: center;
+                            }
+                            if root.today && root.total > 0: VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 21px;
+                                    width: done-text.preferred-width + 18px;
+                                    border-radius: self.height / 2;
+                                    background: Theme.c.bg-inset;
+                                    done-text := Text {
+                                        text: "\{Workouts.done-count} of \{root.total} done";
+                                        color: Theme.c.text-tertiary;
+                                    }
+                                }
+                            }
+                            Rectangle { horizontal-stretch: 1; }
+                            if !root.today: BackLink {
+                                text: "Today";
+                                clicked => { Workouts.view-day(-1); }
+                            }
+                        }
+
+                        // Only filled for today's view.
+                        for p in Workouts.proposals: ProposalBanner { p: p; }
+                        if Workouts.undo-text != "": HorizontalLayout {
+                            alignment: start;
+                            UndoBar { }
+                        }
+
+                        if Workouts.plan-count == 0 && !Workouts.form-open: VerticalLayout {
+                            padding-top: 40px;
+                            padding-bottom: 40px;
+                            spacing: 8px;
+                            alignment: center;
+                            Text {
+                                text: "Add your first exercise";
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                color: Theme.c.text-section;
+                            }
+                            Text {
+                                text: "Give it sets, a rep range, a tempo, training days, and what makes it harder:\na weight, an angle, a harder variation, or one arm or leg at a time.";
+                                horizontal-alignment: center;
+                                color: Theme.c.text-tertiary;
+                            }
+                            HorizontalLayout {
+                                alignment: center;
+                                padding-top: 8px;
+                                AccentButton {
+                                    text: "Add exercise";
+                                    accent: Theme.c.accent-workouts;
+                                    clicked => { Workouts.new-exercise(); }
+                                }
+                            }
+                        }
+
+                        // Rest day (or a day with nothing planned, when viewing the week).
+                        if Workouts.plan-count > 0 && root.total == 0 && !Workouts.form-open: VerticalLayout {
+                            padding-top: 48px;
+                            padding-bottom: 48px;
+                            spacing: 8px;
+                            alignment: center;
+                            HorizontalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 44px;
+                                    height: 44px;
+                                    border-radius: 22px;
+                                    background: Theme.c.bg-inset;
+                                    Image {
+                                        source: @image-url("icons/workouts.svg");
+                                        width: 22px;
+                                        height: 22px;
+                                        colorize: Theme.c.text-tertiary;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "Rest day";
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                color: Theme.c.text-section;
+                            }
+                            if root.today && Workouts.next-session != "": Text {
+                                text: Workouts.next-session + " Want to train anyway?";
+                                horizontal-alignment: center;
+                                color: Theme.c.text-tertiary;
+                                wrap: word-wrap;
+                            }
+                            if root.today && Workouts.next-session != "": HorizontalLayout {
+                                alignment: center;
+                                padding-top: 6px;
+                                OutlineButton {
+                                    text: "Start a session today";
+                                    clicked => { Workouts.train-anyway(); }
+                                }
+                            }
+                        }
+
+                        for ex in Workouts.exercises: VerticalLayout {
+                            if Workouts.form-open && Workouts.form-id == ex.id: ExerciseForm { }
+                            if !(Workouts.form-open && Workouts.form-id == ex.id): ExerciseRow { ex: ex; }
+                        }
+
+                        if Workouts.form-open && Workouts.form-id == 0: ExerciseForm { }
+                        if Workouts.plan-count > 0 && !Workouts.form-open: HorizontalLayout {
+                            alignment: start;
+                            OutlineButton {
+                                text: "Add exercise";
+                                clicked => { Workouts.new-exercise(); }
+                            }
+                        }
+                        if root.total > 0: Text {
+                            text: root.today
+                                ? "Slide to the reps you did and Submit to fill the next set. Tap the last filled set to undo. Click a row to switch exercise."
+                                : "This day’s plan. Sets are logged on the day itself.";
+                            color: Theme.c.text-tertiary;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                if root.two-col && Workouts.plan-count > 0: VerticalLayout {
+                    alignment: start;
+                    spacing: Tok.space-widget-gap;
+                    WeekCard { width: 313px; }
+                    ProgressCard { width: 313px; }
+                }
+            }
+            if !root.two-col && Workouts.plan-count > 0: HorizontalLayout {
+                alignment: start;
+                ProgressCard { width: min(800px, root.width); }
+            }
+        }
+    }
+}

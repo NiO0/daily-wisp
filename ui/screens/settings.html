@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Settings</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  .set-layout { flex: 1; display: grid; grid-template-columns: 220px 1fr; gap: 28px; padding-top: 22px; min-height: 0; }
+  .set-index { align-self: start; padding: 14px 8px; gap: 2px; }
+  .set-index button { display: flex; align-items: center; gap: 10px; height: 38px; padding: 0 12px; border-radius: var(--radius-inset); color: var(--text-secondary); text-align: left; }
+  .set-index button .ic { width: 18px; height: 18px; }
+  .set-index button.on { background: var(--bg-rowSelected); color: var(--text-section); font-weight: 600; box-shadow: inset 2px 0 0 var(--accent-settings); }
+  .set-col { display: flex; flex-direction: column; gap: 20px; overflow: hidden; padding-bottom: 24px; padding-right: 4px; }
+  .set-col .card { padding: 22px 24px 8px; }
+  .set-col .card-head { margin-bottom: 6px; }
+  .set-row { display: flex; align-items: center; gap: var(--space-l); min-height: 58px; padding: 10px 0; border-top: 1px solid var(--border-subtle); }
+  .set-row:first-of-type { border-top: 0; }
+  .set-row .lbl { flex: 1; min-width: 0; }
+  .set-row .lbl b { display: block; font-weight: 600; color: var(--text-section); }
+  .set-row .lbl span { color: var(--text-tertiary); font-size: var(--font-body-size); }
+  .set-row .mod-ic { width: 36px; height: 36px; border-radius: var(--radius-pill); background: var(--bg-navButton); display: grid; place-items: center; color: var(--acc); flex: none;
+    box-shadow: inset 0 -2px 0 var(--acc); }
+  .set-row .mod-ic .ic { width: 20px; height: 20px; }
+  .rule { margin: 0 0 14px 52px; padding: 16px; border-radius: var(--radius-card); background: var(--bg-inset); display: flex; flex-direction: column; gap: 14px; }
+  .rule .row { display: flex; align-items: center; gap: var(--space-m); flex-wrap: wrap; }
+  .rule .row > .muted { width: 92px; }
+  .days { display: flex; gap: 6px; }
+  .days button { width: 40px; height: 32px; border-radius: var(--radius-pill); background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border-card); color: var(--text-secondary); font-size: var(--font-body-size); }
+  .days button.on { background: var(--accent-workouts); color: var(--text-onAccent); box-shadow: none; font-weight: 600; }
+  .preview { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .rule-sum { color: var(--text-tertiary); font-size: var(--font-small-size); margin-left: auto; margin-right: 8px; white-space: nowrap; }
+  .two { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; align-items: start; }
+  .theme-pick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; padding: 6px 0 18px; }
+  .theme { border-radius: var(--radius-card); box-shadow: inset 0 0 0 1px var(--border-card); padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+  .theme.on { box-shadow: inset 0 0 0 2px var(--accent-settings); }
+  .theme .pv { height: 92px; border-radius: var(--radius-inset); overflow: hidden; display: grid; grid-template-columns: 22px 1fr; }
+  .theme .pv .sb { background: var(--bg-sidebar); }
+  .theme .pv .pg { background: var(--bg-page); padding: 8px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; align-content: start; }
+  .theme .pv .pg i { height: 30px; border-radius: 4px; background: var(--bg-card); box-shadow: 0 0 0 1px var(--border-card); }
+  .theme .pv .pg i:nth-child(1) { background: var(--task-work-bg); } .theme .pv .pg i:nth-child(2) { background: var(--task-lifestyle-bg); }
+  .theme .nm { display: flex; justify-content: space-between; align-items: center; font-size: var(--font-body-size); color: var(--text-body); }
+  .path { display: flex; align-items: center; gap: var(--space-s); }
+  .path .input { width: 340px; }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Settings</h1>
+<p class="sheet-note">Grouped white cards with toggles, not long forms. The left index jumps to a section; the right column scrolls (virtualization not needed: fixed small number of rows). Turning a module off removes its sidebar button and home widget immediately; its data is kept until deleted under Data.</p>
+
+<div class="state-label">A · Modules (schedule-rule editor open for Workouts) + Feeds</div>
+<div class="frame" data-page="settings" data-title="Settings">
+  <div class="main">
+    <div class="set-layout">
+      <nav class="card set-index" data-index="modules"></nav>
+      <div class="set-col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Modules</h2><span class="card-sub" style="margin-left:auto">On = shows in the sidebar. Home widgets follow their schedule.</span></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-youtube)"><i data-icon="youtube"></i></span><div class="lbl"><b>YouTube</b><span>Feed page · home list on quiet days</span></div><span class="toggle on" style="--tog:var(--accent-youtube)"></span></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-twitch)"><i data-icon="twitch"></i></span><div class="lbl"><b>Twitch</b><span>Feed page · “Live now” list on quiet days</span></div><span class="toggle on" style="--tog:var(--accent-twitch)"></span></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-workouts)"><i data-icon="workouts"></i></span><div class="lbl"><b>Workouts</b><span>Page + home widget</span></div>
+            <span class="rule-sum">Mon, Tue, Thu, Fri</span><button class="btn ghost small">Edit schedule<i data-icon="chevronDown"></i></button><span class="toggle on"></span></div>
+          <div class="rule">
+            <div class="row"><span class="muted">Show widget</span><div class="seg"><button class="on">On weekdays</button><button>On dates</button><button>Every N days</button><button>Always</button></div></div>
+            <div class="row"><span class="muted">Days</span><div class="days"><button class="on">Mon</button><button class="on">Tue</button><button>Wed</button><button class="on">Thu</button><button class="on">Fri</button><button>Sat</button><button>Sun</button></div></div>
+            <div class="preview">Next: Mon 16 Nov, Tue 17 Nov, Thu 19 Nov, Fri 20 Nov</div>
+          </div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-groceries)"><i data-icon="groceries"></i></span><div class="lbl"><b>Groceries</b><span>Home widget on grocery day</span></div>
+            <span class="rule-sum">Every Saturday</span><button class="btn ghost small">Edit schedule<i data-icon="chevronDown"></i></button><span class="toggle on" style="--tog:var(--accent-groceries)"></span></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-home)"><i data-icon="timer"></i></span><div class="lbl"><b>Focus timer</b><span>Home widget</span></div>
+            <span class="rule-sum">Every 2 days</span><button class="btn ghost small">Edit schedule<i data-icon="chevronDown"></i></button><span class="toggle on" style="--tog:var(--accent-home)"></span></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-calendar)"><i data-icon="calendar"></i></span><div class="lbl"><b>Calendar</b><span>Page + home widget (always shown)</span></div><span class="toggle on" style="--tog:var(--accent-calendar)"></span></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-diary)"><i data-icon="diary"></i></span><div class="lbl"><b>Reading &amp; Gaming Diary</b><span>Page only</span></div><span class="toggle"></span></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Feeds</h2></div>
+          <div class="set-row"><div class="lbl"><b>Check for new videos</b><span>Live status is checked separately, every 2 min while the Twitch page or home is open</span></div><div class="dropdown">Every 15 min<i data-icon="chevronDown"></i></div></div>
+          <div class="set-row"><div class="lbl"><b>Thumbnail cache</b><span>Using 84 MB of 200 MB</span></div><div class="dropdown">200 MB<i data-icon="chevronDown"></i></div><button class="btn ghost small">Clear</button></div>
+          <div class="set-row"><div class="lbl"><b>Hide Shorts</b><span>Videos under 60 s that YouTube marks as Shorts</span></div><span class="toggle on" style="--tog:var(--accent-youtube)"></span></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · Accounts + Player (mpv found, yt-dlp missing → inline error with fix)</div>
+<div class="frame" data-page="settings" data-title="Settings">
+  <div class="main">
+    <div class="set-layout">
+      <nav class="card set-index" data-index="accounts"></nav>
+      <div class="set-col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Accounts</h2></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-youtube)"><i data-icon="youtube"></i></span><div class="lbl"><b>YouTube subscriptions</b><span>214 channels · imported from Takeout on 2 Nov 2026 · no login needed</span></div>
+            <button class="btn secondary small"><i data-icon="import"></i>Import again</button></div>
+          <div class="set-row"><span class="mod-ic" style="--acc:var(--accent-twitch)"><i data-icon="twitch"></i></span><div class="lbl"><b>Twitch</b><span>Logged in as <b style="display:inline">kiwi_reads</b> · 63 followed channels · synced 12 min ago</span></div>
+            <span class="pill-tag ok"><i data-icon="check"></i>Connected</span><button class="btn secondary small"><i data-icon="refresh"></i>Sync now</button><button class="btn ghost small">Log out</button></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Player</h2></div>
+          <div class="set-row"><div class="lbl"><b>mpv</b><span class="mono">C:\Program Files\mpv\mpv.exe · v0.39.0</span></div><span class="pill-tag ok"><i data-icon="check"></i>Found</span><button class="btn ghost small">Change…</button></div>
+          <div class="set-row" style="align-items:flex-start"><div class="lbl"><b>yt-dlp</b>
+              <div class="field" style="margin-top:8px"><div class="path"><div class="input invalid"><input value="C:\Tools\yt-dlp.exe"></div><button class="btn secondary small">Browse…</button></div>
+                <span class="err"><i data-icon="error"></i>Not found at this path. YouTube playback needs yt-dlp.</span></div></div>
+            <span class="pill-tag err"><i data-icon="error"></i>Missing</span></div>
+          <div class="set-row"><div class="lbl"><b>Default quality</b><span>Used when a stream starts; change per video under the player</span></div><div class="dropdown">1080p<i data-icon="chevronDown"></i></div></div>
+          <div class="set-row"><div class="lbl"><b>Hardware decoding</b><span>Lower CPU use. Turn off if you see green frames or stutter.</span></div><div class="dropdown">Auto (safe)<i data-icon="chevronDown"></i></div></div>
+          <div class="set-row"><div class="lbl"><b>Keep playing when I leave the player</b><span>Docks a small player in the corner. Off = Back and page changes stop playback.</span></div><span class="toggle on" style="--tog:var(--accent-settings)"></span></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">C · Themes (picker with preview) + Companion + Workouts + Data</div>
+<div class="frame" data-page="settings" data-title="Settings">
+  <div class="main">
+    <div class="set-layout">
+      <nav class="card set-index" data-index="themes"></nav>
+      <div class="set-col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Theme</h2></div>
+          <div class="theme-pick">
+            <div class="theme on" data-theme="ro-light"><div class="pv"><div class="sb"></div><div class="pg"><i></i><i></i><i></i><i></i></div></div><div class="nm">Ragnarok Online Light<i data-icon="check"></i></div></div>
+            <div class="theme" data-theme="simple-light"><div class="pv"><div class="sb"></div><div class="pg"><i></i><i></i><i></i><i></i></div></div><div class="nm">Simple Light</div></div>
+            <div class="theme" data-theme="oled-dark"><div class="pv"><div class="sb"></div><div class="pg"><i></i><i></i><i></i><i></i></div></div><div class="nm">Simple OLED Dark</div></div>
+            <div class="theme" data-theme="stellar-night"><div class="pv"><div class="sb"></div><div class="pg"><i></i><i></i><i></i><i></i></div></div><div class="nm">Stellar Night</div></div>
+          </div>
+        </section>
+        <div class="two">
+          <section class="card">
+            <div class="card-head"><h2 class="card-title">Companion</h2></div>
+            <div class="set-row"><div class="lbl"><b>Show companion</b><span>Only themes that include one (Ragnarok Online Light)</span></div><span class="toggle on" style="--tog:var(--accent-settings)"></span></div>
+            <div class="set-row"><div class="lbl"><b>Stands up when</b><span>Tasks due today reach</span></div><div class="stepper"><button aria-label="Fewer"><i data-icon="minus"></i></button><span class="val">5</span><button aria-label="More"><i data-icon="plus"></i></button></div></div>
+            <div class="set-row"><div class="lbl"><b>Check at</b><span>Times the mood is re-evaluated</span></div><div class="dropdown">08:00, 14:00, 20:00<i data-icon="chevronDown"></i></div></div>
+          </section>
+          <section class="card">
+            <div class="card-head"><h2 class="card-title">Workouts</h2></div>
+            <div class="set-row"><div class="lbl"><b>Progression</b><span>When you hit the top of a rep range</span></div><div class="seg"><button class="on">Propose</button><button>Automatic</button></div></div>
+            <div class="set-row"><div class="lbl"><b>Weight unit</b></div><div class="seg"><button class="on">kg</button><button>lb</button></div></div>
+            <div class="set-row"><div class="lbl"><b>Week starts on</b></div><div class="dropdown">Monday<i data-icon="chevronDown"></i></div></div>
+          </section>
+        </div>
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Data</h2><span class="card-sub" style="margin-left:auto">Stored locally in %APPDATA%\minimal-feed</span></div>
+          <div class="set-row"><div class="lbl"><b>Export everything</b><span>One JSON file per module, zipped</span></div><button class="btn secondary small"><i data-icon="export"></i>Export…</button></div>
+          <div class="set-row"><div class="lbl"><b>Delete a module’s data</b><span>Asks for confirmation. Turning a module off does not delete anything.</span></div><div class="dropdown">Choose module<i data-icon="chevronDown"></i></div><button class="btn danger small" disabled><i data-icon="trash"></i>Delete…</button></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  const sections = [['modules', 'sliders', 'Modules'], ['feeds', 'refresh', 'Feeds'], ['accounts', 'user', 'Accounts'], ['player', 'play', 'Player'],
+    ['themes', 'star', 'Theme'], ['companion', 'info', 'Companion'], ['workouts', 'workouts', 'Workouts'], ['data', 'export', 'Data']];
+  document.querySelectorAll('[data-index]').forEach(el => el.innerHTML = '<div class="card-title small" style="padding:4px 12px 10px">Settings</div>' +
+    sections.map(([id, ic, label]) => `<button class="${id === el.dataset.index ? 'on' : ''}">${icon(ic)}${label}</button>`).join(''));
+</script>
+</body>
+</html>

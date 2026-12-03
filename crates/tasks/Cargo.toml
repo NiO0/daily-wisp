@@ -1,0 +1,8 @@
+[package]
+name = "minimal-feed-tasks"
+version = "0.1.0"
+edition = "2021"
+description = "Tasks module: task cards on the home page, stored in its own tasks_ tables"
+
+[dependencies]
+minimal-feed-core = { path = "../core", default-features = false }

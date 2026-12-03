@@ -1,0 +1,8 @@
+[package]
+name = "minimal-feed-calendar"
+version = "0.1.0"
+edition = "2021"
+description = "Calendar module: deadlines and occasions with repeats, in its own calendar_ tables"
+
+[dependencies]
+minimal-feed-core = { path = "../core", default-features = false }

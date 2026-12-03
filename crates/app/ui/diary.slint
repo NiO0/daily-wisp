@@ -1,0 +1,1787 @@
+// The Diary page: stacked shelves for games, books, movies and TV shows (the ones switched on in Settings,
+// under the Diary module). The current one of each stands face out on the left; past ones stand spine out
+// beside them. Drag the shelf (or Shift + wheel) to browse, hover a spine for its name. Click a cover or
+// spine to open it: it stands face out and the diary under the shelves shows its data, its chapters and
+// their journal notes. One item is open at a time, across all shelves. Games are graphite cases with 2:3
+// cover art; books have a spine and a cover; movies are disc keep cases; TV shows are box sets.
+// Rust: src/diary_view.rs.
+import { Theme, Tok } from "tokens.slint";
+import { Squishy, TextField, OutlineButton } from "common.slint";
+import { Chip, Thumbs } from "feed.slint";
+import { AccentButton, GhostButton } from "import.slint";
+import { Scroller, HScroller } from "scroll.slint";
+
+export struct DiaryEntry {
+    // 0 when there is none (no current game, say).
+    id: int,
+    // 0 game, 1 book, 2 movie, 3 TV show
+    kind: int,
+    title: string,
+    // Studio (games), author (books), director (movies) or network (shows); may be empty.
+    by: string,
+    // An https cover, loaded through Thumbs; or a local file Rust has loaded.
+    cover-url: string,
+    cover-file: image,
+    has-file: bool,
+    // 0 current, 1 finished, 2 paused
+    status: int,
+    rating: int,
+    // Hours played, the page reached or the episodes watched; `total` pages or episodes (0 unknown).
+    progress: int,
+    total: int,
+    // "Since 3 Nov", "Finished 12 Oct 2026", "Paused · started 3 Nov"
+    when: string,
+    note: string,
+    // Made-up cover and book spine colors, from the title.
+    tone: color,
+    ink: color,
+    // Book and box-set spine thickness and height, 0..1 (pages or episodes, else from the title).
+    thick: float,
+    tall: float,
+    // The title for its spine, already turned (src/spine_text.rs); empty: the spine turns its own text.
+    spine-art: image,
+}
+
+// One shelf, in the order shown: its kind, the current one, the rest (most recent first), the index of
+// the one taken off the shelf (-1: none, or it is the current one), and what stands face out.
+export struct ShelfData {
+    kind: int,
+    current: DiaryEntry,
+    items: [DiaryEntry],
+    selected: int,
+    shown: DiaryEntry,
+}
+
+// A cover found for the typed title.
+export struct CoverHit {
+    name: string,
+    url: string,
+    // Author, director or network; may be empty.
+    by: string,
+}
+
+export struct ChapterData {
+    id: int,
+    title: string,
+    // Journal notes in it.
+    count: int,
+}
+
+export struct NoteData {
+    id: int,
+    // "Tue 17 Nov"
+    date: string,
+    text: string,
+}
+
+export global Diary {
+    // The shelves switched on, games first.
+    in property <[ShelfData]> shelves;
+    // "2026 so far: 3 games and 5 books finished."
+    in property <string> stats;
+    callback step(int, int);
+    callback rate(int, int);
+    callback resume(int);
+    // The open item: one at a time across all shelves. `open-kind` -1 = none.
+    in property <int> open-kind: -1;
+    in property <DiaryEntry> opened;
+    // (kind, id) opens it (closing whatever was open); id 0 closes.
+    callback open(int, int);
+    // The open one's chapters, the selected chapter (0 none) and its journal notes, oldest first.
+    in property <[ChapterData]> chapters;
+    in property <int> chapter;
+    in property <string> chapter-title;
+    in property <[NoteData]> notes;
+    callback pick-chapter(int);
+    callback add-chapter(string);
+    callback remove-chapter(int);
+    callback add-note(string);
+    callback remove-note(int);
+
+    // Add / edit dialog. `edit-id` -1 adds one of `edit-kind`. `inline`: the add form sits in the open area
+    // instead (nothing current on any shelf, nothing open; set by Rust).
+    in property <bool> inline;
+    in-out property <bool> editing;
+    in-out property <int> edit-id: -1;
+    in-out property <int> edit-kind;
+    in-out property <string> title;
+    in-out property <string> by;
+    in-out property <string> cover;
+    in-out property <string> pages;
+    in-out property <bool> finished;
+    in-out property <int> rating;
+    // What the dialog's case or book looks like with the fields as typed.
+    in property <DiaryEntry> preview;
+    // "Looking on Steam…", "Found on Open Library", "No cover found"
+    in property <string> cover-status;
+    in property <string> error;
+    // Covers found on Steam / Open Library / Wikipedia / TVmaze for the title, best match first. Typing a title looks
+    // them up after a short pause and takes the first one while the cover is empty or was filled that
+    // way; `picking` shows them all to choose another.
+    in property <[CoverHit]> covers;
+    // The name of the hit whose cover is in use ("" when it is none of them).
+    in property <string> cover-name;
+    in-out property <bool> picking;
+    callback add(int);
+    callback edit(int);
+    callback fields-changed();
+    callback title-edited();
+    callback browse();
+    // Shows the found covers, looking them up first when there are none yet.
+    callback find-cover();
+    callback pick-cover(int);
+    // Not a UI action: the lookup thread reports back through it.
+    callback covers-found();
+    callback save();
+    callback cancel();
+    callback remove();
+
+    // "Finished it" dialog: rating and a note, then it goes on the shelf.
+    in-out property <int> finishing: -1;
+    in-out property <string> finish-title;
+    in-out property <int> finish-rating;
+    in-out property <string> finish-note;
+    callback finish(int);
+    callback finish-save();
+}
+
+// What differs between the kinds, indexed by `kind` (0 game, 1 book, 2 movie, 3 TV show).
+global Kinds {
+    out property <[string]> shelf: ["Games", "Books", "Movies", "TV shows"];
+    out property <[string]> add: ["Add game", "Add book", "Add movie", "Add show"];
+    out property <[string]> add-title: ["Add a game", "Add a book", "Add a movie", "Add a TV show"];
+    out property <[string]> now: ["Playing now", "Reading now", "Watching now", "Watching now"];
+    out property <[string]> ask: ["What are you playing?", "What are you reading?", "What are you watching?", "Which show are you on?"];
+    out property <[string]> again: ["Play again", "Read again", "Watch again", "Watch again"];
+    out property <[string]> by-label: ["Studio (optional)", "Author (optional)", "Director (optional)", "Network (optional)"];
+    out property <[string]> by-prefix: ["", "by ", "by ", ""];
+    out property <[string]> example: ["Hollow Knight", "Piranesi", "Spirited Away", "Severance"];
+    out property <[string]> find: ["Find on Steam", "Find on Open Library", "Find on Wikipedia", "Find on TVmaze"];
+    out property <[string]> new-chapter: ["New chapter: an area, an act…", "New chapter", "New chapter: a part, a scene…", "New chapter: a season, an arc…"];
+    // Progress buttons: hours, pages, none (a movie is watched or not), episodes.
+    out property <[int]> step: [1, 10, 0, 1];
+    out property <[string]> step-label: ["+1 h", "+10", "", "+1"];
+    // The dialog's count field; empty for none.
+    out property <[string]> total-label: ["", "Pages (optional)", "", "Episodes (optional)"];
+    // Face-out size on the shelf (the open area shows it larger). A game case's insert (width - 11px,
+    // height - 10px) is 2:3, the shape of Steam's 600x900 library art.
+    out property <[length]> face-w: [148px, 150px, 150px, 160px];
+    out property <[length]> face-h: [216px, 226px, 212px, 214px];
+    // Spine height (books vary: Art.spine-h); spine width: Art.spine-w.
+    out property <[length]> item-h: [216px, 226px, 212px, 214px];
+
+    public pure function progress(e: DiaryEntry) -> string {
+        e.kind == 0 ? e.progress + " h played"
+            : (e.kind == 1 ? "Page " : "Episode ") + e.progress + (e.total > 0 ? " of " + e.total : "")
+    }
+}
+
+global Art {
+    public pure function cover(e: DiaryEntry) -> image {
+        e.has-file ? e.cover-file : Thumbs.get(e.cover-url, Thumbs.version)
+    }
+    public pure function spine-w(e: DiaryEntry) -> length {
+        round((e.kind == 1 ? 20px + e.thick * 24px : e.kind == 3 ? 28px + e.thick * 16px : e.kind == 2 ? 22px : 26px) / 1px) * 1px
+    }
+    public pure function spine-h(e: DiaryEntry) -> length {
+        round((e.kind == 1 ? 226px * (0.76 + e.tall * 0.24) : Kinds.item-h[e.kind]) / 1px) * 1px
+    }
+    // Movie keep case plastic.
+    out property <color> disc-case: #17181c;
+    out property <color> disc-edge: #050506;
+    // Game case plastic: graphite with a lighter rim, so it reads apart from the movies' black keep cases.
+    out property <color> case: #2a2d33;
+    out property <color> case-edge: #3d414a;
+    out property <color> pages: #f1ead9;
+    out property <color> pages-line: #d9cfb8;
+    out property <color> wood-top: #c8a47a;
+    out property <color> wood-front: #9b7148;
+    out property <color> wood-dark: #7a5532;
+}
+
+// The item flying between its place on a shelf and the open area (FlyingItem draws it over the page). In
+// window coordinates: `from` is where an opening flight starts (the clicked face or spine), `open` the open
+// area's cover, `home` its place on the shelf (the outline it left). The open cover and the shelf place
+// report their own positions as they move.
+global Fly {
+    in-out property <bool> on;
+    // Back to the shelf (closing); else out to the open area.
+    in-out property <bool> back;
+    in-out property <DiaryEntry> entry;
+    in-out property <duration> start;
+    out property <duration> length: 480ms;
+    in-out property <length> from-x;
+    in-out property <length> from-y;
+    in-out property <length> from-w;
+    in-out property <length> from-h;
+    in-out property <length> open-x;
+    in-out property <length> open-y;
+    in-out property <length> open-w;
+    in-out property <length> open-h;
+    in-out property <length> home-x;
+    in-out property <length> home-y;
+    in-out property <length> home-w;
+    in-out property <length> home-h;
+
+    // A second flight at the same time: the one that was open going home while another takes its place.
+    // From the open cover to the outline it left on the shelf, both as they were when the swap began.
+    in-out property <bool> ret-on;
+    in-out property <DiaryEntry> ret-entry;
+    in-out property <duration> ret-start;
+    in-out property <length> ret-ax;
+    in-out property <length> ret-ay;
+    in-out property <length> ret-aw;
+    in-out property <length> ret-ah;
+    in-out property <length> ret-bx;
+    in-out property <length> ret-by;
+    in-out property <length> ret-bw;
+    in-out property <length> ret-bh;
+
+    // `e` is in the air (either flight), so its place on the shelf stays empty until it lands.
+    public pure function flying-home(e: DiaryEntry) -> bool {
+        (root.on && root.back && root.entry.kind == e.kind && root.entry.id == e.id)
+            || (root.ret-on && root.ret-entry.kind == e.kind && root.ret-entry.id == e.id)
+    }
+
+    // Opens `e`, flying from the clicked face or spine at (x, y), w x h.
+    public function out(e: DiaryEntry, x: length, y: length, w: length, h: length) {
+        // Another one is open: it flies back to its outline on the shelf while `e` flies out.
+        if Diary.open-kind >= 0 && !(Diary.opened.kind == e.kind && Diary.opened.id == e.id) {
+            root.ret-entry = Diary.opened;
+            root.ret-ax = root.open-x;
+            root.ret-ay = root.open-y;
+            root.ret-aw = root.open-w;
+            root.ret-ah = root.open-h;
+            root.ret-bx = root.home-x;
+            root.ret-by = root.home-y;
+            root.ret-bw = root.home-w;
+            root.ret-bh = root.home-h;
+            root.ret-start = animation-tick();
+            root.ret-on = true;
+        }
+        root.from-x = x;
+        root.from-y = y;
+        root.from-w = w;
+        root.from-h = h;
+        // Nothing open yet: the open area reports its place once laid out; until then it stays put.
+        if Diary.open-kind < 0 {
+            root.open-x = x;
+            root.open-y = y;
+            root.open-w = w;
+            root.open-h = h;
+        }
+        root.entry = e;
+        root.back = false;
+        root.start = animation-tick();
+        root.on = true;
+        Diary.open(e.kind, e.id);
+    }
+
+    // Closes the open item, flying it back to its place on the shelf.
+    public function home(e: DiaryEntry) {
+        root.entry = e;
+        root.back = true;
+        root.start = animation-tick();
+        root.on = true;
+        Diary.open(e.kind, 0);
+    }
+}
+
+// Front of a game case: plastic shell, the cover art filling the insert (2:3, like Steam's library art),
+// and a gloss.
+export component GameCase inherits Rectangle {
+    in property <DiaryEntry> entry;
+    property <image> art: Art.cover(root.entry);
+    property <bool> has-art: self.art.width > 0;
+    width: 148px;
+    height: 216px;
+    border-radius: 7px;
+    background: Art.case;
+    border-width: 1px;
+    border-color: Art.case-edge;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000055;
+    // The insert, behind the clear sleeve.
+    Rectangle {
+        x: 6px;
+        y: 5px;
+        width: parent.width - 11px;
+        height: parent.height - 10px;
+        border-radius: 2px;
+        clip: true;
+        background: @linear-gradient(160deg, root.entry.tone.brighter(30%) 0%, root.entry.tone.darker(45%) 100%);
+        if !root.has-art: VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            alignment: center;
+            Text {
+                text: root.entry.title;
+                font-size: max(13px, min(22px, parent.width / 7));
+                font-weight: 600;
+                color: white;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.entry.by != "": Text {
+                text: root.entry.by;
+                font-size: 10px;
+                color: #ffffffb0;
+                horizontal-alignment: center;
+            }
+        }
+        if root.has-art: Image {
+            source: root.art;
+            image-fit: cover;
+        }
+    }
+    // Hinge ridge on the left, and the sleeve's gloss.
+    Rectangle {
+        x: 1px;
+        width: 4px;
+        y: 4px;
+        height: parent.height - 8px;
+        background: Art.case-edge;
+        opacity: 0.7;
+    }
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: @linear-gradient(115deg, #ffffff38 0%, #ffffff10 32%, #ffffff00 48%, #ffffff00 100%);
+    }
+}
+
+// Front of a book: hard cover over the page block (cream edge on the right and at the bottom), a darker
+// spine edge on the left and the hinge groove beside it.
+export component BookFace inherits Rectangle {
+    in property <DiaryEntry> entry;
+    property <image> art: Art.cover(root.entry);
+    property <bool> has-art: self.art.width > 0;
+    width: 150px;
+    height: 226px;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000050;
+    // Page block, showing past the cover's right and bottom edges.
+    Rectangle {
+        x: 8px;
+        y: 4px;
+        width: parent.width - 8px;
+        height: parent.height - 4px;
+        border-radius: 3px;
+        background: Art.pages;
+        for i in 3: Rectangle {
+            x: parent.width - 4px + i * 1px;
+            y: 6px;
+            width: 0.6px;
+            height: parent.height - 12px;
+            background: Art.pages-line;
+        }
+    }
+    Rectangle {
+        width: parent.width - 5px;
+        height: parent.height - 3px;
+        border-radius: 2px;
+        clip: true;
+        background: root.entry.tone;
+        if !root.has-art: VerticalLayout {
+            padding: 16px;
+            padding-left: 26px;
+            spacing: 8px;
+            alignment: center;
+            Text {
+                text: root.entry.title;
+                font-family: "Georgia";
+                font-size: max(13px, min(21px, parent.width / 6.5));
+                font-weight: 400;
+                color: root.entry.ink;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle { height: 1px; width: 40px; background: root.entry.ink; opacity: 0.5; }
+            }
+            if root.entry.by != "": Text {
+                text: root.entry.by;
+                font-family: "Georgia";
+                font-size: 11px;
+                color: root.entry.ink;
+                opacity: 0.85;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+        }
+        if root.has-art: Image {
+            source: root.art;
+            image-fit: cover;
+        }
+        // Spine edge and hinge groove.
+        Rectangle {
+            x: 0;
+            width: 13px;
+            background: @linear-gradient(90deg, #00000066 0%, #00000022 70%, #ffffff18 100%);
+        }
+        Rectangle { x: 14px; width: 1.5px; background: #00000030; }
+        Rectangle { x: 15.5px; width: 1px; background: #ffffff26; }
+        Rectangle {
+            background: @linear-gradient(120deg, #ffffff22 0%, #ffffff00 40%);
+        }
+    }
+}
+
+// A title running down a spine. `art` is the title already turned (src/spine_text.rs), shown pixel for
+// pixel: Slint's own turned text came out smeared. Without it (no system font) the text is turned here.
+component SpineText inherits Rectangle {
+    in property <string> text;
+    in property <image> art;
+    in property <color> ink;
+    in property <length> size: 12px;
+    in property <string> family;
+    in property <int> weight: 500;
+    clip: true;
+    // Whole physical pixels: anything between them is resampled, and blurs.
+    if root.art.width > 0: Image {
+        source: root.art;
+        width: root.art.width * 1phx;
+        height: root.art.height * 1phx;
+        x: round((root.width - self.width) / 2phx) * 1phx;
+        y: round((root.height - self.height) / 2phx) * 1phx;
+        image-rendering: pixelated;
+    }
+    property <length> run: round(root.height / 2phx) * 2phx;
+    property <length> across: round(root.width / 2phx) * 2phx;
+    if root.art.width == 0: Text {
+        x: round((root.width - root.run) / 2phx) * 1phx;
+        y: round((root.height - root.across) / 2phx) * 1phx;
+        width: root.run;
+        height: root.across;
+        transform-rotation: 90deg;
+        text: root.text;
+        color: root.ink;
+        font-size: root.size;
+        font-weight: root.weight;
+        font-family: root.family;
+        overflow: elide;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+// A game case seen from the side: the insert's spine in the game's color between the plastic rims, the
+// title up it.
+component GameSpine inherits Rectangle {
+    in property <DiaryEntry> entry;
+    width: 26px;
+    height: 216px;
+    border-radius: 3px;
+    background: Art.case;
+    Rectangle {
+        x: 3px;
+        y: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 6px;
+        border-radius: 1px;
+        background: @linear-gradient(90deg, root.entry.tone.darker(20%) 0%, root.entry.tone.brighter(6%) 45%, root.entry.tone.darker(25%) 100%);
+    }
+    // The plastic rims catch the light.
+    Rectangle { x: 1px; width: 1px; y: 3px; height: parent.height - 6px; background: Art.case-edge; }
+    Rectangle { x: parent.width - 2px; width: 1px; y: 3px; height: parent.height - 6px; background: Art.case-edge; }
+    SpineText {
+        y: 14px;
+        x: 3px;
+        width: parent.width - 6px;
+        height: parent.height - 28px;
+        text: root.entry.title;
+        art: root.entry.spine-art;
+        ink: root.entry.ink;
+    }
+}
+
+// A book seen from the side: cloth color, two bands near each end, the title up the middle.
+component BookSpine inherits Rectangle {
+    in property <DiaryEntry> entry;
+    width: 20px + root.entry.thick * 24px;
+    height: 226px * (0.76 + root.entry.tall * 0.24);
+    border-radius: 2px;
+    background: @linear-gradient(90deg, root.entry.tone.darker(25%) 0%, root.entry.tone.brighter(8%) 40%, root.entry.tone 70%, root.entry.tone.darker(30%) 100%);
+    for y in [10px, 15px, root.height - 17px, root.height - 12px]: Rectangle {
+        y: y;
+        height: 1.5px;
+        background: root.entry.ink;
+        opacity: 0.35;
+    }
+    SpineText {
+        y: 24px;
+        height: parent.height - 48px;
+        text: root.entry.title;
+        art: root.entry.spine-art;
+        ink: root.entry.ink;
+        family: "Georgia";
+        weight: 400;
+        size: min(12px, parent.width * 0.42);
+    }
+}
+
+// Front of a movie's disc keep case: black plastic, the poster behind the clear sleeve, a gloss.
+export component MovieCase inherits Rectangle {
+    in property <DiaryEntry> entry;
+    property <image> art: Art.cover(root.entry);
+    property <bool> has-art: self.art.width > 0;
+    width: 150px;
+    height: 212px;
+    border-radius: 6px;
+    background: Art.disc-case;
+    border-width: 1px;
+    border-color: Art.disc-edge;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000055;
+    Rectangle {
+        x: 6px;
+        y: 5px;
+        width: parent.width - 11px;
+        height: parent.height - 10px;
+        border-radius: 2px;
+        clip: true;
+        background: @linear-gradient(170deg, root.entry.tone.brighter(20%) 0%, root.entry.tone.darker(55%) 100%);
+        if !root.has-art: VerticalLayout {
+            padding: 12px;
+            spacing: 6px;
+            alignment: end;
+            Text {
+                text: root.entry.title;
+                font-size: max(13px, min(20px, parent.width / 7));
+                font-weight: 600;
+                color: white;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+            if root.entry.by != "": Text {
+                text: root.entry.by;
+                font-size: 10px;
+                color: #ffffffb0;
+                horizontal-alignment: center;
+            }
+        }
+        if root.has-art: Image {
+            source: root.art;
+            image-fit: cover;
+        }
+    }
+    // The hinge on the left, and the sleeve's gloss.
+    Rectangle {
+        x: 1px;
+        width: 4px;
+        y: 4px;
+        height: parent.height - 8px;
+        background: Art.disc-edge;
+        opacity: 0.8;
+    }
+    Rectangle {
+        border-radius: parent.border-radius;
+        background: @linear-gradient(115deg, #ffffff30 0%, #ffffff0c 30%, #ffffff00 46%, #ffffff00 100%);
+    }
+}
+
+// Front of a TV box set: a card slipcase in the show's color, the poster set in it, and a strip with
+// "TV" and the title along the bottom.
+export component ShowBox inherits Rectangle {
+    in property <DiaryEntry> entry;
+    property <image> art: Art.cover(root.entry);
+    property <bool> has-art: self.art.width > 0;
+    property <length> strip: max(16px, root.height * 0.11);
+    width: 160px;
+    height: 214px;
+    border-radius: 4px;
+    clip: true;
+    background: root.entry.tone;
+    drop-shadow-offset-y: 6px;
+    drop-shadow-blur: 14px;
+    drop-shadow-color: #00000050;
+    Rectangle {
+        x: 7px;
+        y: 7px;
+        width: parent.width - 14px;
+        height: parent.height - root.strip - 10px;
+        border-radius: 2px;
+        clip: true;
+        background: root.entry.tone.darker(40%);
+        if !root.has-art: VerticalLayout {
+            padding: 12px;
+            alignment: center;
+            Text {
+                text: root.entry.title;
+                font-size: max(13px, min(21px, parent.width / 6.5));
+                font-weight: 600;
+                color: white;
+                wrap: word-wrap;
+                horizontal-alignment: center;
+            }
+        }
+        if root.has-art: Image {
+            source: root.art;
+            image-fit: cover;
+        }
+    }
+    HorizontalLayout {
+        y: parent.height - root.strip - 2px;
+        height: root.strip;
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 6px;
+        Text {
+            text: "TV";
+            font-size: root.strip * 0.62;
+            font-weight: 700;
+            color: root.entry.ink;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.entry.title;
+            font-size: root.strip * 0.5;
+            font-weight: 500;
+            color: root.entry.ink;
+            opacity: 0.85;
+            overflow: elide;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+    }
+    // Matte card: a soft light from the top left.
+    Rectangle {
+        background: @linear-gradient(135deg, #ffffff1c 0%, #ffffff00 45%, #00000014 100%);
+    }
+}
+
+// A movie case seen from the side: black, a band in the movie's color at the top, the title up it.
+component MovieSpine inherits Rectangle {
+    in property <DiaryEntry> entry;
+    width: 22px;
+    height: 212px;
+    border-radius: 3px;
+    background: @linear-gradient(90deg, Art.disc-edge 0%, Art.disc-case 35%, Art.disc-case 70%, Art.disc-edge 100%);
+    Rectangle {
+        y: 5px;
+        x: 3px;
+        width: parent.width - 6px;
+        height: 18px;
+        border-radius: 1px;
+        background: root.entry.tone;
+    }
+    SpineText {
+        y: 30px;
+        x: 2px;
+        width: parent.width - 4px;
+        height: parent.height - 40px;
+        text: root.entry.title;
+        art: root.entry.spine-art;
+        ink: white;
+        size: 11px;
+    }
+}
+
+// A box set seen from the side: wider, in the show's color, "TV" at the top.
+component ShowSpine inherits Rectangle {
+    in property <DiaryEntry> entry;
+    width: 28px + root.entry.thick * 16px;
+    height: 214px;
+    border-radius: 3px;
+    background: @linear-gradient(90deg, root.entry.tone.darker(28%) 0%, root.entry.tone.brighter(6%) 40%, root.entry.tone 70%, root.entry.tone.darker(32%) 100%);
+    Text {
+        y: 8px;
+        height: 16px;
+        text: "TV";
+        font-size: 11px;
+        font-weight: 700;
+        color: root.entry.ink;
+        horizontal-alignment: center;
+    }
+    Rectangle { y: 28px; x: 5px; width: parent.width - 10px; height: 1.5px; background: root.entry.ink; opacity: 0.35; }
+    SpineText {
+        y: 34px;
+        height: parent.height - 44px;
+        text: root.entry.title;
+        art: root.entry.spine-art;
+        ink: root.entry.ink;
+        weight: 500;
+        size: min(12px, parent.width * 0.4);
+    }
+}
+
+// The front of any item, filling its size: the case, book, keep case or box set for its kind.
+component ItemFace inherits Rectangle {
+    in property <DiaryEntry> entry;
+    if root.entry.kind == 0: GameCase { width: parent.width; height: parent.height; entry: root.entry; }
+    if root.entry.kind == 1: BookFace { width: parent.width; height: parent.height; entry: root.entry; }
+    if root.entry.kind == 2: MovieCase { width: parent.width; height: parent.height; entry: root.entry; }
+    if root.entry.kind == 3: ShowBox { width: parent.width; height: parent.height; entry: root.entry; }
+}
+
+// The spine of any item, filling its size (by default the spine's own).
+component ItemSpine inherits Rectangle {
+    in property <DiaryEntry> entry;
+    width: round(Art.spine-w(root.entry) / 1phx) * 1phx;
+    height: round(Art.spine-h(root.entry) / 1phx) * 1phx;
+    if root.entry.kind == 0: GameSpine { width: parent.width; height: parent.height; entry: root.entry; }
+    if root.entry.kind == 1: BookSpine { width: parent.width; height: parent.height; entry: root.entry; }
+    if root.entry.kind == 2: MovieSpine { width: parent.width; height: parent.height; entry: root.entry; }
+    if root.entry.kind == 3: ShowSpine { width: parent.width; height: parent.height; entry: root.entry; }
+}
+
+// A flying item, over the page: from (ax, ay, aw, ah) to (bx, by, bw, bh) in window coordinates, starting
+// at `start`. `back`: on its way home to the shelf. `origin-x/y` is the page's own window position.
+component FlyingItem inherits Rectangle {
+    in property <length> origin-x;
+    in property <length> origin-y;
+    in property <DiaryEntry> entry;
+    in property <bool> back;
+    in property <duration> start;
+    in property <length> ax;
+    in property <length> ay;
+    in property <length> aw;
+    in property <length> ah;
+    in property <length> bx;
+    in property <length> by;
+    in property <length> bw;
+    in property <length> bh;
+    property <float> p: clamp((animation-tick() - root.start) / Fly.length, 0, 1);
+    // Fast out, settling in.
+    property <float> ease: 1 - pow(1 - root.p, 3);
+    // A spine at the shelf end (taken from, or going back to, a spine): it turns into the cover early on
+    // the way out, and back into the spine late on the way home.
+    property <bool> spine-end: (root.back ? root.bw : root.aw) < 60px;
+    property <float> at-shelf: root.back ? root.ease : 1 - root.ease;
+    property <float> spine-o: root.spine-end ? clamp((root.at-shelf - 0.65) / 0.35, 0, 1) : 0;
+    // Mid-flight it tilts and lifts toward the viewer, then settles flat: 0 at both ends, 1 halfway.
+    property <float> arc: sin(180deg * root.ease);
+    x: root.ax + (root.bx - root.ax) * root.ease - root.origin-x;
+    y: root.ay + (root.by - root.ay) * root.ease - root.origin-y;
+    width: root.aw + (root.bw - root.aw) * root.ease;
+    height: root.ah + (root.bh - root.ah) * root.ease;
+    Rectangle {
+        transform-origin: { x: self.width / 2, y: self.height / 2 };
+        // Leans into the direction of travel: left on the way out, right on the way home.
+        transform-rotation: (root.back ? 9deg : -9deg) * root.arc;
+        transform-scale: 1 + 0.12 * root.arc;
+        ItemFace { width: parent.width; height: parent.height; entry: root.entry; opacity: 1 - root.spine-o; }
+        if root.spine-o > 0: ItemSpine { width: parent.width; height: parent.height; entry: root.entry; opacity: root.spine-o; }
+    }
+}
+
+component Stars inherits HorizontalLayout {
+    in property <int> value;
+    in property <bool> editable: true;
+    in property <length> size: 20px;
+    callback rate(int);
+    spacing: 2px;
+    alignment: start;
+    for i in 5: Squishy {
+        width: root.size + 4px;
+        height: root.size + 4px;
+        depth: 0.8;
+        enabled: root.editable;
+        Image {
+            source: @image-url("icons/star.svg");
+            width: root.size;
+            height: root.size;
+            colorize: i < root.value ? Theme.c.accent-star : Theme.c.border-control;
+        }
+        // Clicking the current rating again clears it.
+        clicked => { root.rate(root.value == i + 1 ? 0 : i + 1); }
+    }
+}
+
+component SmallButton inherits Squishy {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    height: 30px;
+    width: max(30px, row.preferred-width + 18px);
+    depth: 0.9;
+    border-radius: Tok.radius-button;
+    border-width: 1px;
+    border-color: Theme.c.border-control;
+    background: self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 4px;
+        if root.has-icon: VerticalLayout {
+            alignment: center;
+            Image { source: root.icon; width: 14px; height: 14px; colorize: Theme.c.text-section; }
+        }
+        if root.text != "": Text { text: root.text; color: Theme.c.text-section; font-weight: 600; vertical-alignment: center; }
+    }
+}
+
+component Card inherits Rectangle {
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+}
+
+// What the shelf shows face out: its status, progress, rating, note and actions.
+// The open one's data: status, title, progress, rating, note and actions.
+component Details inherits VerticalLayout {
+    in property <DiaryEntry> entry;
+    spacing: 10px;
+    alignment: start;
+    property <int> kind: root.entry.kind;
+    Text {
+        text: root.entry.status == 0 ? Kinds.now[root.kind] + " · " + root.entry.when : root.entry.when;
+        font-size: Tok.font-small-size;
+        color: root.entry.status == 0 ? Theme.c.accent-diary : Theme.c.text-tertiary;
+        font-weight: 600;
+    }
+    VerticalLayout {
+        spacing: 2px;
+        Text {
+            text: root.entry.title;
+            font-size: Tok.font-card-title-size;
+            font-weight: 700;
+            color: Theme.c.text-primary;
+            wrap: word-wrap;
+        }
+        if root.entry.by != "": Text {
+            text: Kinds.by-prefix[root.kind] + root.entry.by;
+            color: Theme.c.text-secondary;
+        }
+    }
+    // Progress: hours played, the page reached or the episodes watched. A movie has none.
+    if root.entry.status == 0 && Kinds.step[root.kind] > 0: VerticalLayout {
+        spacing: 6px;
+        HorizontalLayout {
+            spacing: 6px;
+            Text {
+                text: Kinds.progress(root.entry);
+                color: Theme.c.text-body;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            SmallButton {
+                has-icon: true;
+                icon: @image-url("icons/minus.svg");
+                clicked => { Diary.step(root.entry.id, -Kinds.step[root.kind]); }
+            }
+            SmallButton {
+                text: Kinds.step-label[root.kind];
+                clicked => { Diary.step(root.entry.id, Kinds.step[root.kind]); }
+            }
+        }
+        if root.kind != 0 && root.entry.total > 0: Rectangle {
+            height: 6px;
+            border-radius: 3px;
+            background: Theme.c.bg-inset;
+            Rectangle {
+                x: 0;
+                width: parent.width * clamp(root.entry.progress / root.entry.total, 0, 1);
+                border-radius: 3px;
+                background: Theme.c.accent-diary;
+                animate width { duration: 260ms; easing: ease-out; }
+            }
+        }
+    }
+    if root.entry.status != 0: Stars {
+        value: root.entry.rating;
+        rate(r) => { Diary.rate(root.entry.id, r); }
+    }
+    if root.entry.note != "": Text {
+        text: "“" + root.entry.note + "”";
+        color: Theme.c.text-secondary;
+        wrap: word-wrap;
+        font-italic: true;
+    }
+    HorizontalLayout {
+        spacing: Tok.space-s;
+        alignment: start;
+        padding-top: 4px;
+        if root.entry.status == 0: AccentButton {
+            text: "Finished it";
+            accent: Theme.c.accent-diary;
+            clicked => { Diary.finish(root.entry.id); }
+        }
+        if root.entry.status != 0: AccentButton {
+            text: root.entry.status == 2 ? "Pick it up again" : Kinds.again[root.kind];
+            accent: Theme.c.accent-diary;
+            clicked => { Diary.resume(root.entry.id); }
+        }
+        GhostButton {
+            text: "Edit";
+            clicked => { Diary.edit(root.entry.id); }
+        }
+        GhostButton {
+            text: "Close";
+            clicked => { Fly.home(root.entry); }
+        }
+    }
+}
+
+// Asks once more before deleting: the first click arms it, the second deletes.
+component DeleteKey inherits Squishy {
+    in property <bool> armed;
+    callback arm();
+    callback confirm();
+    height: 24px;
+    width: self.armed ? label.preferred-width + 16px : 24px;
+    depth: 0.85;
+    border-radius: 12px;
+    background: self.armed ? Theme.c.status-error-bg : self.has-hover ? Theme.c.bg-hover : transparent;
+    if !root.armed: Image { source: @image-url("icons/close.svg"); width: 14px; height: 14px; colorize: Theme.c.text-tertiary; }
+    label := Text {
+        visible: root.armed;
+        text: "Delete";
+        font-size: Tok.font-small-size;
+        font-weight: 600;
+        color: Theme.c.status-error;
+    }
+    clicked => {
+        if self.armed { root.confirm(); } else { root.arm(); }
+    }
+}
+
+component ChapterRow inherits Rectangle {
+    in property <ChapterData> data;
+    in property <bool> on;
+    in-out property <int> armed;
+    height: 36px;
+    border-radius: Tok.radius-button;
+    background: root.on ? Theme.c.bg-card : ta.has-hover ? Theme.c.bg-hover : transparent;
+    border-width: root.on ? 1px : 0px;
+    border-color: Theme.c.border-subtle;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { Diary.pick-chapter(root.data.id); }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 6px;
+        Rectangle {
+            width: 3px;
+            height: 16px;
+            y: (parent.height - 16px) / 2;
+            border-radius: 1.5px;
+            background: root.on ? Theme.c.accent-diary : transparent;
+        }
+        Text {
+            text: root.data.title;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+            color: root.on ? Theme.c.text-primary : Theme.c.text-body;
+            font-weight: root.on ? 600 : 400;
+        }
+        if root.data.count > 0 && !(ta.has-hover || root.armed == root.data.id): Text {
+            text: root.data.count;
+            vertical-alignment: center;
+            font-size: Tok.font-small-size;
+            color: Theme.c.text-tertiary;
+        }
+        if ta.has-hover || root.armed == root.data.id: VerticalLayout {
+            alignment: center;
+            DeleteKey {
+                armed: root.armed == root.data.id;
+                arm => { root.armed = root.data.id; }
+                confirm => { root.armed = 0; Diary.remove-chapter(root.data.id); }
+            }
+        }
+    }
+}
+
+component NoteView inherits Rectangle {
+    in property <NoteData> data;
+    in-out property <int> armed;
+    height: body.preferred-height;
+    ta := TouchArea { }
+    body := VerticalLayout {
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            height: 24px;
+            Text {
+                text: root.data.date;
+                font-size: Tok.font-small-size;
+                font-weight: 600;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            if ta.has-hover || root.armed == root.data.id: DeleteKey {
+                armed: root.armed == root.data.id;
+                arm => { root.armed = root.data.id; }
+                confirm => { root.armed = 0; Diary.remove-note(root.data.id); }
+            }
+        }
+        Text {
+            text: root.data.text;
+            color: Theme.c.text-body;
+            wrap: word-wrap;
+        }
+    }
+    Rectangle { y: parent.height - 1px; height: 1px; background: Theme.c.border-subtle; }
+}
+
+// A few lines of free text for a journal entry.
+component NoteField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    min-height: max(72px, input.preferred-height + 20px);
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.c.border-focus : Theme.c.border-subtle;
+    Text {
+        x: 10px;
+        y: 10px;
+        visible: input.text == "";
+        text: root.placeholder;
+        color: Theme.c.text-placeholder;
+    }
+    input := TextInput {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        height: parent.height - 20px;
+        single-line: false;
+        wrap: word-wrap;
+        color: Theme.c.text-primary;
+        font-size: Tok.font-body-size;
+    }
+}
+
+component Heading inherits Text {
+    font-size: Tok.font-body-size;
+    font-weight: 600;
+    color: Theme.c.text-section;
+}
+
+component Chapters inherits VerticalLayout {
+    in property <int> kind;
+    in-out property <int> armed;
+    alignment: start;
+    spacing: 4px;
+    Heading { text: "Chapters"; height: 24px; vertical-alignment: center; }
+    for c in Diary.chapters: ChapterRow {
+        data: c;
+        on: c.id == Diary.chapter;
+        armed <=> root.armed;
+    }
+    Rectangle { height: 4px; }
+    field := TextField {
+        placeholder: Kinds.new-chapter[root.kind];
+        accepted(t) => {
+            Diary.add-chapter(t);
+            self.text = "";
+        }
+    }
+    if Diary.chapters.length == 0: Text {
+        text: "Press Enter for “Chapter 1”, or name it.";
+        font-size: Tok.font-small-size;
+        color: Theme.c.text-tertiary;
+        wrap: word-wrap;
+    }
+}
+
+component Notes inherits VerticalLayout {
+    in-out property <int> armed;
+    alignment: start;
+    spacing: 0;
+    Heading {
+        text: Diary.chapter > 0 ? Diary.chapter-title : "Journal";
+        height: 24px;
+        vertical-alignment: center;
+    }
+    if Diary.chapter == 0: Text {
+        text: "Add a chapter, then write what happened, what you thought, a line you liked.";
+        color: Theme.c.text-tertiary;
+        wrap: word-wrap;
+    }
+    if Diary.chapter > 0 && Diary.notes.length == 0: Text {
+        text: "Nothing written in this chapter yet.";
+        color: Theme.c.text-tertiary;
+    }
+    for n in Diary.notes: NoteView { data: n; armed <=> root.armed; }
+    if Diary.chapter > 0: VerticalLayout {
+        padding-top: 12px;
+        spacing: 8px;
+        note := NoteField { placeholder: "Today in this chapter…"; }
+        HorizontalLayout {
+            alignment: end;
+            AccentButton {
+                text: "Add entry";
+                accent: Theme.c.accent-diary;
+                enabled: note.text != "";
+                clicked => {
+                    Diary.add-note(note.text);
+                    note.text = "";
+                }
+            }
+        }
+    }
+}
+
+// The open item (only one at a time): its cover at full size and, bottom-aligned beside it, its data.
+component Opened inherits HorizontalLayout {
+    spacing: 31px;
+    alignment: start;
+    cover := Rectangle {
+        width: 250px;
+        height: 250px * Kinds.face-h[Diary.opened.kind] / Kinds.face-w[Diary.opened.kind];
+        // Where a flight out lands (Fly); hidden until it has landed.
+        init => { root.report(); }
+        changed absolute-position => { root.report(); }
+        changed height => { root.report(); }
+        ItemFace { width: parent.width; height: parent.height; entry: Diary.opened; opacity: Fly.on ? 0 : 1; }
+    }
+
+    function report() {
+        Fly.open-x = cover.absolute-position.x;
+        Fly.open-y = cover.absolute-position.y;
+        Fly.open-w = cover.width;
+        Fly.open-h = cover.height;
+    }
+    VerticalLayout {
+        alignment: end;
+        Details { width: 250px; entry: Diary.opened; }
+    }
+}
+
+// The diary for the open item: its chapters and the selected chapter's journal (or a hint when none is open).
+component Journal inherits Card {
+    in property <bool> wide;
+    property <int> armed;
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding: 11px;
+        spacing: 22px;
+        if Diary.open-kind < 0: VerticalLayout {
+            padding: 8px;
+            spacing: 6px;
+            Text { text: "Diary"; font-size: Tok.font-section-size; color: Theme.c.text-section; }
+            Text {
+                text: "Click anything on a shelf to open it here: its chapters, and what you wrote in each.";
+                color: Theme.c.text-tertiary;
+                wrap: word-wrap;
+            }
+        }
+        if Diary.open-kind >= 0 && root.wide: HorizontalLayout {
+            spacing: 28px;
+            Chapters { width: 220px; armed <=> root.armed; kind: Diary.opened.kind; }
+            Notes { horizontal-stretch: 1; armed <=> root.armed; }
+        }
+        if Diary.open-kind >= 0 && !root.wide: Chapters { armed <=> root.armed; kind: Diary.opened.kind; }
+        if Diary.open-kind >= 0 && !root.wide: Notes { armed <=> root.armed; }
+    }
+}
+// The name popup over a hovered spine.
+component Tip inherits Rectangle {
+    in property <string> title;
+    in property <string> sub;
+    width: min(260px, body.preferred-width);
+    height: body.preferred-height;
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-tooltip;
+    drop-shadow-offset-y: 3px;
+    drop-shadow-blur: 10px;
+    drop-shadow-color: #00000040;
+    body := VerticalLayout {
+        padding: 8px;
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 1px;
+        Text { text: root.title; color: Theme.c.text-tooltip; font-weight: 600; overflow: elide; }
+        if root.sub != "": Text { text: root.sub; color: Theme.c.text-tooltip; opacity: 0.75; font-size: Tok.font-small-size; }
+    }
+}
+
+// One shelf in the shelves card: its head row, the face-out one and the spines.
+component Shelf inherits Rectangle {
+    in property <int> kind;
+    in property <DiaryEntry> current;
+    in property <[DiaryEntry]> shelf;
+    // The spine taken off the shelf (shown face out instead of the current one), or -1.
+    in property <int> selected: -1;
+    // The current one, or the one taken off the shelf (Rust keeps the choice across updates).
+    in property <DiaryEntry> shown;
+    property <bool> open-here: Diary.open-kind == root.kind;
+    // The open one sits in the open area (it flew there, Fly), leaving an outline where it stood. Opened
+    // from a spine, the current one keeps standing face out.
+    property <bool> away: root.open-here && root.selected < 0;
+    property <DiaryEntry> standing: root.open-here && root.selected >= 0 ? root.current : root.shown;
+    // The one whose place the face slot is (for its size).
+    property <DiaryEntry> here: root.away ? root.shown : root.standing;
+    // Hidden while it flies back here, until it lands.
+    property <bool> landing: root.standing.id > 0 && Fly.flying-home(root.standing);
+    // The face-out one is larger than the spines; the cubby is as tall as it.
+    property <length> item-h: Kinds.face-h[root.kind];
+    property <length> face-w: Kinds.face-w[root.kind];
+    // Turned partly away: its spine (scaled up like its face) and a foreshortened cover. On whole
+    // physical pixels, like the spines (SpineText).
+    property <float> zoom: Kinds.face-h[root.kind] / Kinds.item-h[root.kind];
+    property <length> spine-w: round(Art.spine-w(root.here) * root.zoom / 1phx) * 1phx;
+    property <float> squash: 0.42;
+    // Nothing to stand face out: the slot closes up and the spines start at the left.
+    property <length> face-vis-w: root.here.id > 0 ? round((root.spine-w + root.face-w * root.squash) / 1phx) * 1phx : 0px;
+
+    function report-home(x: length, y: length, w: length, h: length) {
+        Fly.home-x = x;
+        Fly.home-y = y;
+        Fly.home-w = w;
+        Fly.home-h = h;
+    }
+    // Room above the tallest spine for the name popup. The first shelf in the wide layout has less, so
+    // its cubby lines up with the top of the open item on the left (the popup may use the page padding).
+    in property <length> head-room: 46px;
+    property <int> hovered: -1;
+    property <length> hover-x;
+    property <length> hover-top;
+    changed shelf => { root.hovered = -1; }
+    height: body.preferred-height;
+    body := VerticalLayout {
+        padding-top: 0;
+        padding-bottom: 0;
+        padding-left: 0;
+        padding-right: 0;
+        spacing: 0;
+        HorizontalLayout {
+            spacing: 28px;
+            stage := Rectangle {
+                horizontal-stretch: 1;
+                min-width: root.face-w + 120px;
+                height: root.head-room + root.item-h + 16px;
+                // Back of the cubby.
+                Rectangle {
+                    y: root.head-room - 12px;
+                    height: root.item-h + 12px;
+                    border-radius: 8px;
+                    background: @linear-gradient(180deg, Theme.c.bg-inset 0%, Theme.c.bg-inset.darker(4%) 100%);
+                }
+                // Face out: the current one, turned partly away; or the outline of the open one.
+                face := Rectangle {
+                    x: 14px;
+                    y: root.head-room;
+                    width: root.face-vis-w;
+                    height: root.item-h;
+                    // Lifts under the pointer; a click flies it to the open area (or back, on the outline).
+                    property <length> lift: face-ta.has-hover && root.standing.id > 0 && !root.away ? -6px : 0px;
+                    animate lift { duration: 160ms; easing: ease-out; }
+                    if root.away: Rectangle {
+                        border-radius: 6px;
+                        border-width: 1.5px;
+                        border-color: Theme.c.border-control;
+                        background: face-ta.has-hover ? Theme.c.bg-hover : transparent;
+                        init => { root.report-home(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                        changed absolute-position => { root.report-home(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                    }
+                    if !root.away && root.standing.id > 0: Rectangle {
+                        y: parent.lift;
+                        opacity: root.landing ? 0 : 1;
+                        ItemSpine { x: 0; y: 0; width: root.spine-w; height: root.item-h; entry: root.standing; }
+                        Rectangle {
+                            x: root.spine-w;
+                            y: 0;
+                            width: root.face-w;
+                            height: root.item-h;
+                            transform-origin: { x: 0px, y: 0px };
+                            transform-scale-x: root.squash * 100%;
+                            ItemFace { x: 0; y: 0; width: root.face-w; height: root.item-h; entry: root.standing; }
+                            // Turned away from the light.
+                            Rectangle {
+                                border-radius: 4px;
+                                background: @linear-gradient(90deg, #00000000 0%, #00000059 100%);
+                            }
+                        }
+                    }
+                    face-ta := TouchArea {
+                        enabled: root.standing.id > 0 || root.away;
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if root.away {
+                                Fly.home(root.shown);
+                            } else {
+                                Fly.out(root.standing, face.absolute-position.x, face.absolute-position.y + face.lift, face.width, face.height);
+                            }
+                        }
+                    }
+                }
+                spines := HScroller {
+                    x: face.width > 0 ? face.x + face.width + 22px : face.x;
+                    y: 0;
+                    // Leaves the top-right corner to the add button.
+                    width: parent.width - self.x - 44px;
+                    height: root.head-room + root.item-h;
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: root.kind == 1 || root.kind == 3 ? 2px : 3px;
+                        padding-right: 12px;
+                        for e[i] in root.shelf: slot := VerticalLayout {
+                            alignment: end;
+                            property <bool> taken: i == root.selected;
+                            sp := Rectangle {
+                                width: round(Art.spine-w(e) / 1phx) * 1phx;
+                                height: round(Art.spine-h(e) / 1phx) * 1phx;
+                                // Lifts a little under the pointer; taken off the shelf, only its outline stays.
+                                property <length> lift: ta.has-hover && !spines.dragging && !slot.taken ? -8px : 0px;
+                                animate lift { duration: 160ms; easing: ease-out; }
+                                if !slot.taken: ItemSpine {
+                                    entry: e;
+                                    y: parent.lift;
+                                    // Hidden while it flies back here, until it lands.
+                                    opacity: Fly.flying-home(e) ? 0 : 1;
+                                }
+                                if slot.taken: Rectangle {
+                                    border-radius: 3px;
+                                    border-width: 1.5px;
+                                    border-color: Theme.c.border-control;
+                                    init => { root.report-home(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                    changed absolute-position => { root.report-home(self.absolute-position.x, self.absolute-position.y, self.width, self.height); }
+                                }
+                                ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if slot.taken {
+                                            Fly.home(e);
+                                        } else {
+                                            Fly.out(e, sp.absolute-position.x, sp.absolute-position.y + sp.lift, sp.width, sp.height);
+                                        }
+                                    }
+                                    changed has-hover => {
+                                        if self.has-hover {
+                                            root.hovered = i;
+                                            root.hover-x = slot.x + slot.width / 2;
+                                            root.hover-top = slot.y + slot.height - parent.height;
+                                        } else if root.hovered == i {
+                                            root.hovered = -1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                // Add one: a bare plus in the cubby's top-right corner.
+                add := Squishy {
+                    x: parent.width - self.width - 6px;
+                    y: root.head-room - 12px + 6px;
+                    width: 32px;
+                    height: 32px;
+                    depth: 0.86;
+                    border-radius: self.width / 2;
+                    background: self.has-hover ? Theme.c.bg-hover : transparent;
+                    Image {
+                        source: @image-url("icons/plus.svg");
+                        width: 18px;
+                        height: 18px;
+                        colorize: add.has-hover ? Theme.c.text-section : Theme.c.text-tertiary;
+                    }
+                    clicked => { Diary.add(root.kind); }
+                }
+                // Over the scroller, which clips: placed from the hovered slot and the scroll offset.
+                if root.hovered >= 0 && root.hovered < root.shelf.length && !spines.dragging: Tip {
+                    title: root.shelf[root.hovered].title;
+                    sub: root.shelf[root.hovered].when;
+                    x: clamp(spines.x + root.hover-x - spines.offset - self.width / 2, 0px, stage.width - self.width);
+                    y: max(min(0px, root.head-room - 34px), root.hover-top - self.height - 16px);
+                }
+                // The plank: top face, front edge, shadow on the wall.
+                Rectangle {
+                    y: root.head-room + root.item-h;
+                    height: 16px;
+                    Rectangle {
+                        y: 0;
+                        height: 5px;
+                        border-radius: 2px;
+                        background: Art.wood-top;
+                    }
+                    Rectangle {
+                        y: 5px;
+                        height: 11px;
+                        border-radius: 3px;
+                        background: @linear-gradient(180deg, Art.wood-front 0%, Art.wood-dark 100%);
+                        drop-shadow-offset-y: 4px;
+                        drop-shadow-blur: 8px;
+                        drop-shadow-color: #00000033;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Label inherits Text {
+    font-size: Tok.font-small-size;
+    color: Theme.c.text-secondary;
+}
+
+component Overlay inherits Rectangle {
+    in property <length> card-w: 560px;
+    callback dismiss();
+    background: Theme.c.bg-overlay;
+    TouchArea { clicked => { root.dismiss(); } }
+    Rectangle {
+        width: min(root.card-w, root.width - 40px);
+        height: min(slot.preferred-height, root.height - 40px);
+        background: Theme.c.bg-card;
+        border-radius: Tok.radius-card;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-blur: 30px;
+        drop-shadow-color: #00000040;
+        clip: true;
+        TouchArea { }
+        slot := VerticalLayout { @children }
+    }
+}
+
+// The found covers in a row, the one in use outlined, and under them the name of the hovered (else the
+// chosen) one. Drag (or Shift + wheel) to see more. A cover still loading, or missing (DLC has no
+// portrait art), shows its name instead.
+component CoverPicker inherits VerticalLayout {
+    property <length> w: 72px;
+    property <length> h: 108px;
+    property <int> hovered: -1;
+    spacing: 4px;
+    HScroller {
+        height: root.h;
+        min-width: 0px;
+        preferred-width: 0px;
+        HorizontalLayout {
+            alignment: start;
+            spacing: 10px;
+            for hit[i] in Diary.covers: Rectangle {
+                width: root.w;
+                property <bool> chosen: hit.url == Diary.cover;
+                border-radius: 4px;
+                border-width: self.chosen ? 2px : 0px;
+                border-color: Theme.c.accent-diary;
+                background: Theme.c.bg-inset;
+                clip: true;
+                art := Image {
+                    x: 2px;
+                    y: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height - 4px;
+                    source: Thumbs.get(hit.url, Thumbs.version);
+                    image-fit: cover;
+                }
+                if art.source.width == 0: Text {
+                    x: 6px;
+                    width: parent.width - 12px;
+                    text: hit.name;
+                    font-size: Tok.font-small-size;
+                    color: Theme.c.text-tertiary;
+                    wrap: word-wrap;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Diary.pick-cover(i); }
+                    changed has-hover => {
+                        if self.has-hover {
+                            root.hovered = i;
+                        } else if root.hovered == i {
+                            root.hovered = -1;
+                        }
+                    }
+                }
+                Rectangle { background: touch.has-hover ? #ffffff18 : transparent; }
+            }
+        }
+    }
+    Text {
+        text: root.hovered >= 0 ? Diary.covers[root.hovered].name : Diary.cover-name;
+        font-size: Tok.font-small-size;
+        color: Theme.c.text-secondary;
+        overflow: elide;
+    }
+}
+
+// The add / edit form. In the dialog, or `inline` in the open area when nothing is current on any
+// shelf (then it asks what you are playing, has no Cancel, and does not grab the keyboard).
+component EditForm inherits VerticalLayout {
+    in property <bool> inline;
+    property <int> kind: Diary.edit-kind;
+    property <bool> adding: Diary.edit-id < 0;
+    padding: 24px;
+    spacing: 14px;
+    Text {
+        text: root.inline ? Kinds.ask[root.kind] : root.adding ? Kinds.add-title[root.kind] : "Edit";
+        font-size: Tok.font-section-size;
+        color: Theme.c.text-section;
+    }
+    if root.inline: Text {
+        text: "Nothing in progress. Add one and it opens here, ready for its first chapter.";
+        color: Theme.c.text-tertiary;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        spacing: 20px;
+        // How it will look on the shelf.
+        VerticalLayout {
+            alignment: start;
+            ItemFace {
+                width: Kinds.face-w[root.kind] * 0.8;
+                height: Kinds.face-h[root.kind] * 0.8;
+                entry: Diary.preview;
+            }
+        }
+        VerticalLayout {
+            spacing: 12px;
+            horizontal-stretch: 1;
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: "Title"; }
+                title-field := TextField {
+                    text <=> Diary.title;
+                    placeholder: Kinds.example[root.kind];
+                    edited => {
+                        Diary.fields-changed();
+                        Diary.title-edited();
+                    }
+                    accepted => { Diary.save(); }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: Kinds.by-label[root.kind]; }
+                TextField {
+                    text <=> Diary.by;
+                    edited => { Diary.fields-changed(); }
+                    accepted => { Diary.save(); }
+                }
+            }
+            VerticalLayout {
+                spacing: 6px;
+                Label { text: "Cover (optional): an image link or file"; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    TextField {
+                        horizontal-stretch: 1;
+                        text <=> Diary.cover;
+                        placeholder: "https://…";
+                        edited => { Diary.fields-changed(); }
+                    }
+                    GhostButton { text: "Browse…"; clicked => { Diary.browse(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+                    OutlineButton {
+                        icon: @image-url("icons/search.svg");
+                        text: Diary.picking ? "Hide covers" : Diary.covers.length > 1 ? "Other covers (" + (Diary.covers.length - 1) + ")" : Kinds.find[root.kind];
+                        clicked => {
+                            if Diary.picking {
+                                Diary.picking = false;
+                            } else {
+                                Diary.find-cover();
+                            }
+                        }
+                    }
+                    Text { text: Diary.cover-status; color: Theme.c.text-tertiary; vertical-alignment: center; font-size: Tok.font-small-size; }
+                }
+                if Diary.picking && Diary.covers.length > 0: CoverPicker { }
+            }
+            if Kinds.total-label[root.kind] != "": VerticalLayout {
+                spacing: 6px;
+                Label { text: Kinds.total-label[root.kind]; }
+                // Kept in a row so its fixed width does not narrow the whole column.
+                HorizontalLayout {
+                    alignment: start;
+                    TextField {
+                        width: 120px;
+                        text <=> Diary.pages;
+                        edited => { Diary.fields-changed(); }
+                        accepted => { Diary.save(); }
+                    }
+                }
+            }
+        }
+    }
+    if root.adding: HorizontalLayout {
+        spacing: 6px;
+        alignment: start;
+        Chip { text: Kinds.now[root.kind]; on: !Diary.finished; clicked => { Diary.finished = false; } }
+        Chip { text: "Already finished"; on: Diary.finished; clicked => { Diary.finished = true; } }
+        if Diary.finished: Rectangle { width: 10px; }
+        if Diary.finished: Stars {
+            value: Diary.rating;
+            rate(r) => { Diary.rating = r; }
+        }
+    }
+    if Diary.error != "": Text { text: Diary.error; color: Theme.c.status-warning; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: Tok.space-s;
+        if !root.adding: GhostButton { text: "Delete"; clicked => { Diary.remove(); } }
+        Rectangle { horizontal-stretch: 1; }
+        if !root.inline: GhostButton { text: "Cancel"; clicked => { Diary.cancel(); } }
+        AccentButton {
+            text: root.adding ? Kinds.add[root.kind] : "Save";
+            accent: Theme.c.accent-diary;
+            clicked => { Diary.save(); }
+        }
+    }
+    init => {
+        if !root.inline { title-field.focus-input(); }
+    }
+}
+
+component EditDialog inherits Overlay {
+    dismiss => { Diary.cancel(); }
+    EditForm { }
+}
+
+component FinishDialog inherits Overlay {
+    card-w: 440px;
+    dismiss => { Diary.finishing = -1; }
+    VerticalLayout {
+        padding: 24px;
+        spacing: 14px;
+        Text {
+            text: "Finished " + Diary.finish-title + "?";
+            font-size: Tok.font-section-size;
+            color: Theme.c.text-section;
+            wrap: word-wrap;
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Label { text: "How was it?"; }
+            Stars {
+                size: 26px;
+                value: Diary.finish-rating;
+                rate(r) => { Diary.finish-rating = r; }
+            }
+        }
+        VerticalLayout {
+            spacing: 6px;
+            Label { text: "A line to remember it by (optional)"; }
+            note := TextField {
+                text <=> Diary.finish-note;
+                accepted => { Diary.finish-save(); }
+            }
+        }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            Rectangle { horizontal-stretch: 1; }
+            GhostButton { text: "Cancel"; clicked => { Diary.finishing = -1; } }
+            AccentButton {
+                text: "Put it on the shelf";
+                accent: Theme.c.accent-diary;
+                clicked => { Diary.finish-save(); }
+            }
+        }
+    }
+    init => { note.focus-input(); }
+}
+
+export component DiaryPage inherits Rectangle {
+    property <bool> wide: root.width >= 900px;
+    Scroller {
+        VerticalLayout {
+            padding-top: 22px;
+            padding-bottom: 24px;
+            spacing: Tok.space-widget-gap;
+            alignment: start;
+            // Wide: the open item and its diary on the left, the shelves in a column on the right.
+            // Narrow: the shelves, then the open item and its diary.
+            HorizontalLayout {
+                spacing: 48px;
+                if root.wide: VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Tok.space-widget-gap;
+                    alignment: start;
+                    if Diary.open-kind >= 0: Opened { }
+                    if Diary.open-kind < 0 && Diary.editing && Diary.inline: Card { height: here.preferred-height; here := EditForm { inline: true; } }
+                    Journal { wide: true; }
+                }
+                VerticalLayout {
+                    horizontal-stretch: root.wide ? 0 : 1;
+                    min-width: root.wide ? 340px : 0px;
+                    max-width: root.wide ? 340px : 100000px;
+                    spacing: 0;
+                    alignment: start;
+                    for s[i] in Diary.shelves: Shelf {
+                        head-room: root.wide && i == 0 ? 12px : 46px;
+                        kind: s.kind;
+                        current: s.current;
+                        shelf: s.items;
+                        selected: s.selected;
+                        shown: s.shown;
+                    }
+                    if !root.wide && Diary.open-kind >= 0: Opened { }
+                    // Spaced off the shelf plank above and the journal below, as in the wide column.
+                    if !root.wide && Diary.open-kind < 0 && Diary.editing && Diary.inline: VerticalLayout {
+                        padding-top: Tok.space-widget-gap;
+                        padding-bottom: Tok.space-widget-gap;
+                        Card { height: here2.preferred-height; here2 := EditForm { inline: true; } }
+                    }
+                    if !root.wide: Journal { wide: false; }
+                }
+            }
+            if Diary.stats != "": Text {
+                text: Diary.stats;
+                color: Theme.c.text-tertiary;
+                horizontal-alignment: center;
+            }
+        }
+    }
+    // The item flying between a shelf and the open area, over everything else on the page.
+    // The one going home on a swap, under the one coming out.
+    if Fly.ret-on: FlyingItem {
+        origin-x: root.absolute-position.x;
+        origin-y: root.absolute-position.y;
+        entry: Fly.ret-entry;
+        back: true;
+        start: Fly.ret-start;
+        ax: Fly.ret-ax;
+        ay: Fly.ret-ay;
+        aw: Fly.ret-aw;
+        ah: Fly.ret-ah;
+        bx: Fly.ret-bx;
+        by: Fly.ret-by;
+        bw: Fly.ret-bw;
+        bh: Fly.ret-bh;
+    }
+    if Fly.on: FlyingItem {
+        origin-x: root.absolute-position.x;
+        origin-y: root.absolute-position.y;
+        entry: Fly.entry;
+        back: Fly.back;
+        start: Fly.start;
+        ax: Fly.back ? Fly.open-x : Fly.from-x;
+        ay: Fly.back ? Fly.open-y : Fly.from-y;
+        aw: Fly.back ? Fly.open-w : Fly.from-w;
+        ah: Fly.back ? Fly.open-h : Fly.from-h;
+        bx: Fly.back ? Fly.home-x : Fly.open-x;
+        by: Fly.back ? Fly.home-y : Fly.open-y;
+        bw: Fly.back ? Fly.home-w : Fly.open-w;
+        bh: Fly.back ? Fly.home-h : Fly.open-h;
+    }
+    // Ends each flight once it has landed (a new flight restarts its clock, so check the time).
+    Timer {
+        interval: 50ms;
+        running: Fly.on || Fly.ret-on;
+        triggered => {
+            if Fly.on && animation-tick() - Fly.start >= Fly.length {
+                Fly.on = false;
+            }
+            if Fly.ret-on && animation-tick() - Fly.ret-start >= Fly.length {
+                Fly.ret-on = false;
+            }
+        }
+    }
+    if Diary.editing && !Diary.inline: EditDialog {
+        x: -Tok.space-page-left;
+        width: root.width + Tok.space-page-left + Tok.space-page-right;
+        height: root.height;
+    }
+    if Diary.finishing >= 0: FinishDialog {
+        x: -Tok.space-page-left;
+        width: root.width + Tok.space-page-left + Tok.space-page-right;
+        height: root.height;
+    }
+}

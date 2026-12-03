@@ -1,0 +1,111 @@
+// National holidays: the country picker shared by onboarding step 1 and Settings · Week. The days show in
+// both calendars and the home card's "Next 14 days". Rust: src/calendar.rs (holidays part).
+import { Theme, Tok } from "tokens.slint";
+import { Squishy } from "common.slint";
+
+export global Holidays {
+    // Country names, by name (calendar crate holidays::COUNTRIES).
+    in property <[string]> names;
+    // Index in `names`, or -1 for no holidays.
+    in property <int> chosen: -1;
+    // "38 holidays in 2026", "Downloading holidays…", "Couldn’t download holidays. Retrying at the next start."
+    in property <string> status;
+    // -1 switches holidays off.
+    callback choose(int);
+    // Not a UI action: the download thread reports through this.
+    callback fetched();
+}
+
+component CountryOption inherits Rectangle {
+    in property <string> text;
+    in property <bool> current;
+    callback clicked();
+    height: 30px;
+    border-radius: Tok.radius-inset;
+    background: root.current ? Theme.c.bg-row-selected : ta.has-hover ? Theme.c.bg-hover : transparent;
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Text {
+        x: 10px;
+        width: parent.width - 20px;
+        text: root.text;
+        color: Theme.c.text-body;
+        font-weight: root.current ? 600 : 400;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
+
+// The chosen country in a button; the list opens as a three-column grid, so it needs no scrolling.
+export component CountryPicker inherits Rectangle {
+    // Which way the grid opens from the button: false below, true above (near the bottom of a window).
+    in property <bool> up;
+    property <int> cols: 3;
+    property <length> col-w: 170px;
+    property <length> grid-h: ceil((Holidays.names.length + 1) / root.cols) * 30px + 8px;
+    width: 200px;
+    height: 34px;
+    Squishy {
+        width: 100%;
+        height: 100%;
+        depth: 0.95;
+        border-radius: Tok.radius-button;
+        border-width: 1px;
+        border-color: Theme.c.border-control;
+        background: self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 8px;
+            Text {
+                text: Holidays.chosen >= 0 ? Holidays.names[Holidays.chosen] : "No holidays";
+                color: Theme.c.text-body;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+            Image {
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/chevron-down.svg");
+                width: 18px;
+                height: 18px;
+                colorize: Theme.c.text-secondary;
+            }
+        }
+        clicked => { menu.show(); }
+    }
+    menu := PopupWindow {
+        x: root.width - self.width;
+        y: root.up ? -self.height - 4px : root.height + 4px;
+        width: root.cols * root.col-w + 8px;
+        height: root.grid-h;
+        Rectangle {
+            background: Theme.c.bg-card;
+            border-width: 1px;
+            border-color: Theme.c.border-card;
+            border-radius: Tok.radius-button;
+            drop-shadow-offset-y: Theme.c.shadow-popover.y;
+            drop-shadow-blur: Theme.c.shadow-popover.blur;
+            drop-shadow-color: Theme.c.shadow-popover.color;
+            CountryOption {
+                x: 4px;
+                y: 4px;
+                width: root.col-w;
+                text: "No holidays";
+                current: Holidays.chosen < 0;
+                clicked => { Holidays.choose(-1); }
+            }
+            // Column by column, so the names read down like a list.
+            for name[i] in Holidays.names: CountryOption {
+                property <int> rows: ceil((Holidays.names.length + 1) / root.cols);
+                x: 4px + floor((i + 1) / self.rows) * root.col-w;
+                y: 4px + mod(i + 1, self.rows) * 30px;
+                width: root.col-w;
+                text: name;
+                current: i == Holidays.chosen;
+                clicked => { Holidays.choose(i); }
+            }
+        }
+    }
+}

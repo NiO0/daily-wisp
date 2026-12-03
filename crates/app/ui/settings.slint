@@ -1,0 +1,662 @@
+// The Settings page (mockup ui/screens/settings.html): grouped white cards with toggle rows. Only the
+// sections that do something exist; more are added as their modules land. Rust: src/settings_view.rs.
+import { Scroller } from "scroll.slint";
+import { Theme, Tok, Palette } from "tokens.slint";
+import { YtImport, AccentButton, GhostButton } from "import.slint";
+import { YtFeed } from "feed.slint";
+import { TwFeed } from "twitch.slint";
+import { TextField, Squishy, WeekLayout } from "common.slint";
+import { PlayerSetupRow } from "player_setup.slint";
+import { Holidays, CountryPicker } from "holidays.slint";
+
+export global AppSettings {
+    // Software renderer instead of the GPU one. Read once at startup, so a change waits for a restart.
+    in property <bool> low-memory;
+    // True when the saved choice differs from the renderer this run started with.
+    in property <bool> restart-needed;
+    callback toggle-low-memory();
+    // Index into Theme.ids. Rust saves the choice and sets Theme.index.
+    callback set-theme(int);
+    // Interface size in percent, on top of the display's own scaling. Rust applies it to the window and saves it.
+    in property <int> ui-scale: 100;
+    out property <[int]> ui-scales: [90, 100, 110, 125, 150];
+    callback set-ui-scale(int);
+    // Ctrl +, Ctrl -, Ctrl 0: one step up, one down (1, -1), back to 100% (0).
+    callback step-ui-scale(int);
+}
+
+// One theme in the Appearance card: a small preview drawn in that theme's own colors.
+component ThemeTile inherits Squishy {
+    in property <Palette> p;
+    in property <string> name;
+    in property <bool> on;
+    width: 122px;
+    height: 104px;
+    depth: 0.96;
+    border-radius: Tok.radius-card;
+    border-width: root.on ? 2px : 1px;
+    border-color: root.on ? Theme.c.border-focus : Theme.c.border-card;
+    background: p.bg-page;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 6px;
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: 6px;
+            background: p.bg-card;
+            border-width: 1px;
+            border-color: p.border-card;
+            HorizontalLayout {
+                padding: 8px;
+                spacing: 6px;
+                alignment: start;
+                Rectangle { width: 10px; height: 10px; y: 0; border-radius: 5px; background: p.accent-home; }
+                VerticalLayout {
+                    alignment: start;
+                    spacing: 5px;
+                    Rectangle { width: 52px; height: 6px; border-radius: 3px; background: p.text-section; }
+                    Rectangle { width: 36px; height: 6px; border-radius: 3px; background: p.text-tertiary; }
+                }
+            }
+        }
+        Text {
+            text: root.name;
+            font-size: Tok.font-small-size;
+            font-weight: root.on ? 600 : 400;
+            color: p.text-section;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// One row of the Modules card. Order (and `index`): 0 YouTube, 1 Twitch, 2 Workouts, 3 Groceries,
+// 4 Focus timer, 5 Calendar, 6 Diary.
+export struct ModuleRow {
+    index: int,
+    name: string,
+    sub: string,
+    on: bool,
+    // The schedule summary ("Weekdays", "Every Saturday"), or empty when there is no rule to edit.
+    rule: string,
+    // "Restart to turn it on", or empty.
+    note: string,
+}
+
+// Which modules are on (src/settings_view.rs). Off hides the sidebar button, the page and the home
+// widget at once; a module that is off at start-up is not loaded at all (handover 18.3).
+export global Modules {
+    in property <bool> youtube: true;
+    in property <bool> twitch: true;
+    in property <bool> workouts: true;
+    in property <bool> groceries: true;
+    in property <bool> focus: true;
+    in property <bool> calendar: true;
+    in property <bool> diary: true;
+    in property <bool> music: true;
+    in property <[ModuleRow]> rows;
+    callback toggle(int);
+    // The row whose schedule editor is open, or -1.
+    in-out property <int> editing: -1;
+    callback edit(int);
+    // The open editor: 0 on weekdays, 1 every N days, 2 always. Groceries only has one weekday.
+    in property <int> rule-kind;
+    in property <bool> one-day;
+    in property <[bool]> rule-days;
+    in property <int> rule-n;
+    in property <string> rule-preview;
+    callback set-rule-kind(int);
+    callback toggle-rule-day(int);
+    callback step-rule-n(int);
+    // The Diary's shelves (games, books, movies, TV shows), offered under its switch while it is on.
+    // Rust keeps at least one on.
+    in property <[bool]> diary-shelves: [true, true, false, false];
+    callback toggle-diary-shelf(int);
+}
+
+export component Toggle inherits Rectangle {
+    in property <bool> on;
+    in property <color> accent: Theme.c.accent-settings;
+    callback toggled();
+    width: Tok.size-toggle-width;
+    height: Tok.size-toggle-height;
+    border-radius: Tok.radius-pill;
+    background: on ? accent : Theme.c.toggle-off;
+    animate background { duration: 150ms; }
+    Rectangle {
+        x: root.on ? root.width - self.width - 3px : 3px;
+        animate x { duration: 150ms; easing: ease-out; }
+        width: 16px;
+        height: 16px;
+        border-radius: self.height / 2;
+        background: Theme.c.toggle-knob;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-blur: 2px;
+        drop-shadow-color: #00000033;
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+}
+
+component SettingRow inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> body;
+    in property <bool> on;
+    callback toggled();
+    spacing: Tok.space-l;
+    padding-top: 10px;
+    padding-bottom: 10px;
+    VerticalLayout {
+        horizontal-stretch: 1;
+        alignment: center;
+        spacing: 2px;
+        Text {
+            text: root.title;
+            font-size: Tok.font-body-size;
+            font-weight: 600;
+            color: Theme.c.text-section;
+        }
+        Text {
+            text: root.body;
+            font-size: Tok.font-body-size;
+            color: Theme.c.text-tertiary;
+            wrap: word-wrap;
+        }
+    }
+    VerticalLayout {
+        alignment: center;
+        Toggle {
+            on: root.on;
+            toggled => { root.toggled(); }
+        }
+    }
+}
+
+component SettingsCard inherits Rectangle {
+    in property <string> title;
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    VerticalLayout {
+        padding-top: 22px;
+        padding-bottom: 8px;
+        padding-left: 24px;
+        padding-right: 24px;
+        spacing: 6px;
+        Text {
+            text: root.title;
+            font-size: Tok.font-section-size;
+            font-weight: Tok.font-section-weight;
+            color: Theme.c.text-section;
+        }
+        @children
+    }
+}
+
+export component SmallChip inherits Squishy {
+    in property <string> text;
+    in property <bool> on;
+    // A check before the text while on (switches, not choices).
+    in property <bool> check;
+    height: 28px;
+    width: max(44px, row.preferred-width + 20px);
+    depth: 0.92;
+    border-radius: 14px;
+    border-width: root.on ? 0 : 1px;
+    border-color: Theme.c.border-subtle;
+    background: root.on ? Theme.c.text-section : self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 5px;
+        if root.check && root.on: VerticalLayout {
+            alignment: center;
+            Image { source: @image-url("icons/check.svg"); width: 12px; height: 12px; colorize: Theme.c.bg-card; }
+        }
+        Text { text: root.text; color: root.on ? Theme.c.bg-card : Theme.c.text-body; vertical-alignment: center; }
+    }
+}
+
+// The Diary's shelf switches (Settings, under the Diary row; and the setup wizard).
+export component DiaryShelfChips inherits HorizontalLayout {
+    spacing: 6px;
+    alignment: start;
+    for name[i] in ["Games", "Books", "Movies", "TV shows"]: SmallChip {
+        text: name;
+        check: true;
+        on: Modules.diary-shelves[i];
+        clicked => { Modules.toggle-diary-shelf(i); }
+    }
+}
+
+// The schedule editor under a module row (mockup settings.html A).
+component RuleEditor inherits Rectangle {
+    background: Theme.c.bg-inset;
+    border-radius: Tok.radius-card;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        if !Modules.one-day: HorizontalLayout {
+            spacing: Tok.space-m;
+            Text { text: "Show widget"; width: 92px; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            for k[i] in ["On weekdays", "Every N days", "Always"]: SmallChip {
+                text: k;
+                on: Modules.rule-kind == i;
+                clicked => { Modules.set-rule-kind(i); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if Modules.one-day || Modules.rule-kind == 0: HorizontalLayout {
+            spacing: 6px;
+            Text { text: Modules.one-day ? "Grocery day" : "Days"; width: 92px; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            for d[c] in WeekLayout.days: SmallChip {
+                text: WeekLayout.names[c];
+                on: Modules.rule-days[d];
+                clicked => { Modules.toggle-rule-day(d); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        if !Modules.one-day && Modules.rule-kind == 1: HorizontalLayout {
+            spacing: 8px;
+            Text { text: "Every"; width: 92px; color: Theme.c.text-tertiary; vertical-alignment: center; }
+            SmallChip { text: "–"; clicked => { Modules.step-rule-n(-1); } }
+            Text { text: "\{Modules.rule-n} days, from today"; color: Theme.c.text-body; vertical-alignment: center; }
+            SmallChip { text: "+"; clicked => { Modules.step-rule-n(1); } }
+            Rectangle { horizontal-stretch: 1; }
+        }
+        Text { text: Modules.rule-preview; color: Theme.c.text-secondary; wrap: word-wrap; }
+    }
+}
+
+component ModuleRowView inherits VerticalLayout {
+    in property <ModuleRow> m;
+    property <[image]> icons: [
+        @image-url("icons/youtube.svg"), @image-url("icons/twitch.svg"), @image-url("icons/workouts.svg"),
+        @image-url("icons/groceries.svg"), @image-url("icons/timer.svg"), @image-url("icons/calendar.svg"),
+        @image-url("icons/diary.svg"), @image-url("icons/music.svg"),
+    ];
+    property <[color]> accents: [
+        Theme.c.accent-youtube, Theme.c.accent-twitch, Theme.c.accent-workouts,
+        Theme.c.accent-groceries, Theme.c.accent-home, Theme.c.accent-calendar, Theme.c.accent-diary, Theme.c.accent-music,
+    ];
+    spacing: 0;
+    if root.m.index > 0: Rectangle { height: 1px; background: Theme.c.border-subtle; }
+    HorizontalLayout {
+        spacing: Tok.space-l;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        min-height: 58px;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 36px;
+                height: 36px;
+                border-radius: 18px;
+                background: Theme.c.bg-nav-button;
+                Image { source: root.icons[root.m.index]; width: 20px; colorize: root.accents[root.m.index]; }
+            }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.m.name; font-weight: 600; color: Theme.c.text-section; }
+            Text {
+                text: root.m.note != "" ? root.m.note : root.m.sub;
+                color: root.m.note != "" ? Theme.c.status-warning : Theme.c.text-tertiary;
+                wrap: word-wrap;
+            }
+        }
+        if root.m.rule != "" && root.m.on: Text {
+            text: root.m.rule;
+            font-size: Tok.font-small-size;
+            color: Theme.c.text-tertiary;
+            vertical-alignment: center;
+        }
+        if root.m.rule != "" && root.m.on: VerticalLayout {
+            alignment: center;
+            GhostButton {
+                height: 30px;
+                text: Modules.editing == root.m.index ? "Done" : "Edit schedule";
+                clicked => { Modules.edit(Modules.editing == root.m.index ? -1 : root.m.index); }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Toggle {
+                on: root.m.on;
+                accent: root.accents[root.m.index];
+                toggled => { Modules.toggle(root.m.index); }
+            }
+        }
+    }
+    if Modules.editing == root.m.index && root.m.on: HorizontalLayout {
+        padding-left: 52px;
+        padding-bottom: 14px;
+        RuleEditor { }
+    }
+    // Diary (6): which shelves its page has.
+    if root.m.index == 6 && root.m.on: HorizontalLayout {
+        padding-left: 52px;
+        padding-bottom: 14px;
+        spacing: Tok.space-m;
+        Text { text: "Shelves"; color: Theme.c.text-tertiary; vertical-alignment: center; }
+        DiaryShelfChips { }
+        Rectangle { horizontal-stretch: 1; }
+    }
+}
+
+component AppearanceCard inherits SettingsCard {
+    title: "Appearance";
+    Text {
+        text: "Theme. Changes at once and is remembered.";
+        color: Theme.c.text-tertiary;
+        wrap: word-wrap;
+    }
+    // The tiles wrap onto more rows when the card is narrow (the right column of the two-column page).
+    tiles := Rectangle {
+        property <int> cols: max(1, floor((self.width + Tok.space-m) / (122px + Tok.space-m)));
+        height: ceil(Theme.names.length / self.cols) * (104px + Tok.space-m) + 10px;
+        for name[i] in Theme.names: ThemeTile {
+            x: mod(i, tiles.cols) * (self.width + Tok.space-m);
+            y: 8px + floor(i / tiles.cols) * (self.height + Tok.space-m);
+            p: Theme.all[i];
+            name: name;
+            on: Theme.index == i;
+            clicked => { AppSettings.set-theme(i); }
+        }
+    }
+    HorizontalLayout {
+        spacing: Tok.space-s;
+        padding-bottom: 14px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: "Interface size"; font-weight: 600; color: Theme.c.text-section; }
+            Text { text: "On top of the display scaling. Ctrl + and Ctrl − also change it."; color: Theme.c.text-tertiary; wrap: word-wrap; }
+        }
+        for p in AppSettings.ui-scales: VerticalLayout {
+            alignment: center;
+            SmallChip {
+                text: "\{p}%";
+                on: AppSettings.ui-scale == p;
+                clicked => { AppSettings.set-ui-scale(p); }
+            }
+        }
+    }
+}
+
+component ModulesCard inherits SettingsCard {
+    title: "Modules";
+    Text {
+        text: "On = shows in the sidebar. Home widgets follow their schedule. Turning a module off keeps its data.";
+        color: Theme.c.text-tertiary;
+        wrap: word-wrap;
+    }
+    for m in Modules.rows: ModuleRowView { m: m; }
+}
+
+component FeedsCard inherits SettingsCard {
+    title: "Feeds";
+    PlayerSetupRow { accent: Theme.c.accent-settings; }
+    HorizontalLayout {
+        spacing: Tok.space-l;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: "YouTube subscriptions"; font-weight: 600; color: Theme.c.text-section; }
+            Text {
+                text: YtImport.busy ? "Reading the file…"
+                    : YtImport.error-title != "" ? "\{YtImport.error-title} \{YtImport.error-body}"
+                    : "\{YtFeed.channel-count} channels. Import a Takeout ZIP (or CSV, OPML, JSON) again; you review the changes first.";
+                wrap: word-wrap;
+                color: YtImport.error-title != "" ? Theme.c.status-error : Theme.c.text-tertiary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            AccentButton {
+                text: "Import…";
+                enabled: !YtImport.busy;
+                clicked => { YtImport.pick-file(); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Tok.space-l;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+            Text { text: "Twitch account"; font-weight: 600; color: Theme.c.text-section; }
+            Text {
+                text: TwFeed.account == 2 ? "Connected as \{TwFeed.login} · \{TwFeed.channel-count} follows. Only reads who you follow."
+                    : TwFeed.account == 1 ? "Not connected. Connect shows a code on the Twitch page."
+                    : "Save your app’s Client ID first (the Twitch page shows how to get one).";
+                wrap: word-wrap;
+                color: Theme.c.text-tertiary;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            if TwFeed.account == 2: GhostButton {
+                text: "Disconnect";
+                clicked => { TwFeed.log-out(); }
+            }
+            if TwFeed.account == 1: AccentButton {
+                text: "Connect";
+                accent: Theme.c.accent-twitch;
+                clicked => { TwFeed.connect(); }
+            }
+        }
+    }
+    HorizontalLayout {
+        spacing: Tok.space-s;
+        padding-bottom: 10px;
+        VerticalLayout {
+            alignment: center;
+            Text { text: "Client ID"; color: Theme.c.text-body; }
+        }
+        TextField {
+            horizontal-stretch: 1;
+            text <=> TwFeed.client-id;
+            placeholder: "From dev.twitch.tv/console (Client Type: Public)";
+            accepted(t) => { TwFeed.save-client-id(t); }
+        }
+        GhostButton {
+            text: "Save";
+            clicked => { TwFeed.save-client-id(TwFeed.client-id); }
+        }
+    }
+}
+
+// The week layout: the month grids, the Workouts week, every row of day chips and "Weekdays" follow it.
+component WeekCard inherits SettingsCard {
+    title: "Week";
+    HorizontalLayout {
+        spacing: Tok.space-s;
+        padding-top: 4px;
+        padding-bottom: 14px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: "Week starts on"; font-weight: 600; color: Theme.c.text-section; }
+            Text {
+                text: WeekLayout.style == 1 ? "Saturday, Friday off. \"Weekdays\" are Saturday to Thursday." : "Monday, Saturday and Sunday off. \"Weekdays\" are Monday to Friday.";
+                color: Theme.c.text-tertiary;
+                wrap: word-wrap;
+            }
+        }
+        for name[i] in ["Western", "Middle Eastern"]: VerticalLayout {
+            alignment: center;
+            SmallChip {
+                text: name;
+                on: WeekLayout.style == i;
+                clicked => { WeekLayout.set-style(i); }
+            }
+        }
+    }
+    Rectangle { height: 1px; background: Theme.c.border-subtle; }
+    HorizontalLayout {
+        spacing: Tok.space-s;
+        padding-top: 14px;
+        padding-bottom: 14px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: "National holidays"; font-weight: 600; color: Theme.c.text-section; }
+            Text {
+                text: Holidays.status != "" ? Holidays.status : "Shown in the calendars. Pick the country you live in.";
+                color: Theme.c.text-tertiary;
+                wrap: word-wrap;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            CountryPicker { up: true; }
+        }
+    }
+}
+
+component PerformanceCard inherits SettingsCard {
+    title: "Performance";
+    SettingRow {
+        title: "Low-memory mode";
+        body: AppSettings.restart-needed
+            ? "Restart the app to apply."
+            : "Draws without the GPU: about 32 MB instead of 156 MB. Shadows and the task stack look flatter. Applies after a restart.";
+        on: AppSettings.low-memory;
+        toggled => { AppSettings.toggle-low-memory(); }
+    }
+}
+
+// The Data card (mockup settings.html C): export everything, delete one module's data. Rust: settings_view::install_data.
+export global DataSettings {
+    // Where the database lives, for the card's subtitle.
+    in property <string> location;
+    // Modules whose data can be deleted, by name; `chosen` indexes it (-1 none).
+    in property <[string]> modules;
+    in-out property <int> chosen: -1;
+    // "214 rows stored" for the chosen module.
+    in property <string> chosen-info;
+    // The second step of Delete: "Delete all Workouts data?".
+    in-out property <bool> confirming;
+    // The last result: "Saved minimal-feed-2026-11-19.zip." or an error.
+    in property <string> status;
+    callback choose(int);
+    callback export();
+    // The path picked in the save dialog (Rust, back on the UI thread).
+    callback export-to(string);
+    callback delete();
+}
+
+component DataCard inherits SettingsCard {
+    title: "Data";
+    Text { text: "Stored on this computer in " + DataSettings.location + "."; color: Theme.c.text-tertiary; wrap: word-wrap; }
+    HorizontalLayout {
+        spacing: Tok.space-l;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            spacing: 2px;
+            Text { text: "Export everything"; font-weight: 600; color: Theme.c.text-section; }
+            Text { text: "One JSON file per module, zipped. Passwords and tokens are left out."; color: Theme.c.text-tertiary; wrap: word-wrap; }
+        }
+        VerticalLayout {
+            alignment: center;
+            GhostButton { text: "Export…"; clicked => { DataSettings.export(); } }
+        }
+    }
+    VerticalLayout {
+        spacing: Tok.space-s;
+        padding-top: 10px;
+        padding-bottom: 14px;
+        Text { text: "Delete a module’s data"; font-weight: 600; color: Theme.c.text-section; }
+        Text { text: "Asks first. Turning a module off does not delete anything."; color: Theme.c.text-tertiary; wrap: word-wrap; }
+        HorizontalLayout {
+            spacing: Tok.space-s;
+            alignment: start;
+            for name[i] in DataSettings.modules: SmallChip {
+                text: name;
+                on: DataSettings.chosen == i;
+                clicked => { DataSettings.choose(i); }
+            }
+        }
+        if DataSettings.chosen >= 0: HorizontalLayout {
+            spacing: Tok.space-s;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                text: DataSettings.confirming
+                    ? "Delete all " + DataSettings.modules[DataSettings.chosen] + " data? This can’t be undone."
+                    : DataSettings.chosen-info;
+                color: DataSettings.confirming ? Theme.c.status-error : Theme.c.text-body;
+            }
+            if DataSettings.confirming: GhostButton { text: "Cancel"; clicked => { DataSettings.confirming = false; } }
+            AccentButton {
+                text: DataSettings.confirming ? "Delete" : "Delete…";
+                accent: Theme.c.status-error;
+                clicked => {
+                    if DataSettings.confirming { DataSettings.delete(); } else { DataSettings.confirming = true; }
+                }
+            }
+        }
+        if DataSettings.status != "": Text { text: DataSettings.status; color: Theme.c.text-secondary; wrap: word-wrap; }
+    }
+}
+
+// Two columns from about 1300 px of window (Figma "Settings · modules"): Modules on the left, the rest on
+// the right. One column below that.
+export component SettingsPage inherits Rectangle {
+    property <bool> two-col: root.width >= 1150px;
+    property <length> left-w: min(720px, (root.width - Tok.space-widget-gap) * 0.57);
+    Scroller {
+        if root.two-col: HorizontalLayout {
+            padding-top: 22px;
+            padding-bottom: 24px;
+            spacing: Tok.space-widget-gap;
+            alignment: start;
+            VerticalLayout {
+                alignment: start;
+                ModulesCard { width: root.left-w; }
+            }
+            VerticalLayout {
+                alignment: start;
+                spacing: Tok.space-l;
+                AppearanceCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
+                WeekCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
+                FeedsCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
+                PerformanceCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
+                DataCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
+            }
+        }
+        if !root.two-col: VerticalLayout {
+            padding-top: 22px;
+            padding-bottom: 24px;
+            spacing: Tok.space-l;
+            alignment: start;
+            HorizontalLayout { alignment: start; ModulesCard { width: min(720px, root.width); } }
+            HorizontalLayout { alignment: start; AppearanceCard { width: min(720px, root.width); } }
+            HorizontalLayout { alignment: start; WeekCard { width: min(720px, root.width); } }
+            HorizontalLayout { alignment: start; FeedsCard { width: min(640px, root.width); } }
+            HorizontalLayout { alignment: start; PerformanceCard { width: min(640px, root.width); } }
+            HorizontalLayout { alignment: start; DataCard { width: min(640px, root.width); } }
+        }
+    }
+}

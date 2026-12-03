@@ -1,0 +1,207 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Setup and import</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* First run is a short wizard in the normal window, without the sidebar (there are no modules yet).
+     The same import and login panels open later from Settings > Accounts, inside a dialog-sized card. */
+  .frame.wizard { grid-template-columns: 1fr; }
+  .frame.wizard .sidebar { display: none; }
+  .frame.wizard .main { padding: 0 54px; }
+  .wz { flex: 1; display: flex; flex-direction: column; align-items: center; padding: 10px 0 30px; min-height: 0; }
+  .steps { display: flex; align-items: center; gap: 10px; margin-bottom: 26px; color: var(--text-tertiary); font-size: var(--font-body-size); }
+  .steps .s { display: flex; align-items: center; gap: 8px; }
+  .steps .s i { width: 24px; height: 24px; border-radius: var(--radius-pill); display: grid; place-items: center; font-style: normal; font-size: var(--font-small-size); font-weight: 600;
+    background: var(--bg-inset); color: var(--text-tertiary); }
+  .steps .s.on { color: var(--text-section); font-weight: 600; }
+  .steps .s.on i { background: var(--accent-home); color: var(--text-onAccent); }
+  .steps .s.done i { background: var(--accent-workouts); color: var(--text-onAccent); }
+  .steps .s.done i .ic { width: 14px; height: 14px; }
+  .steps .ln { width: 44px; height: 1px; background: var(--border-control); }
+  .wz .card { width: 860px; padding: 30px 34px; }
+  .wz h2 { font-size: 26px; font-weight: 400; color: var(--text-section); }
+  .wz .lead { color: var(--text-secondary); margin: 6px 0 22px; max-width: 640px; }
+  .wz .foot { display: flex; align-items: center; gap: var(--space-s); margin-top: 26px; padding-top: 18px; border-top: 1px solid var(--border-subtle); }
+  .wz .foot .muted { font-size: var(--font-small-size); }
+
+  .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 20px; }
+  .preset { border-radius: var(--radius-card); padding: 14px 16px; box-shadow: inset 0 0 0 1px var(--border-control); text-align: left; display: flex; flex-direction: column; gap: 4px; }
+  .preset b { color: var(--text-section); }
+  .preset span { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .preset.on { box-shadow: inset 0 0 0 2px var(--accent-home); background: var(--bg-rowSelected); }
+  .mods { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
+  .mod { display: flex; align-items: center; gap: var(--space-m); padding: 10px 12px; border-radius: var(--radius-inset); background: var(--bg-inset); }
+  .mod .mi { width: 36px; height: 36px; border-radius: var(--radius-pill); background: var(--bg-card); color: var(--acc); display: grid; place-items: center; box-shadow: inset 0 -2px 0 var(--acc); flex: none; }
+  .mod .mi .ic { width: 20px; height: 20px; }
+  .mod .t { flex: 1; min-width: 0; }
+  .mod .t b { display: block; color: var(--text-section); font-weight: 600; }
+  .mod .t span { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .mod .cost { color: var(--text-tertiary); font-size: var(--font-small-size); white-space: nowrap; }
+
+
+  .wz .fr { justify-content: flex-start; padding: 8px 0 0; }
+  .wz-foot { width: 1206px; display: flex; align-items: center; gap: var(--space-s); margin-top: auto; padding-top: 18px; border-top: 1px solid var(--border-subtle); }
+  .wz-foot .muted { font-size: var(--font-small-size); }
+
+  .diff-head { display: flex; gap: 10px; margin-bottom: 14px; }
+  .diff-list { max-height: 470px; overflow: hidden; border-radius: var(--radius-inset); box-shadow: inset 0 0 0 1px var(--border-subtle); }
+  .diff-row { display: flex; align-items: center; gap: var(--space-m); height: 46px; padding: 0 14px; border-top: 1px solid var(--border-subtle); }
+  .diff-row:first-child { border-top: 0; }
+  .diff-row .av { width: 30px; height: 30px; border-radius: var(--radius-pill); background: var(--bg-thumbPlaceholder); flex: none; }
+  .diff-row .grow { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .diff-row .sub { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .diff-row.rm .grow { color: var(--text-tertiary); text-decoration: line-through; }
+  .diff-group { background: var(--bg-inset); height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; font-size: var(--font-small-size); color: var(--text-secondary); font-weight: 600; border-top: 1px solid var(--border-subtle); }
+  .diff-group:first-child { border-top: 0; }
+
+
+  .sync { display: flex; flex-direction: column; gap: 14px; }
+  .sync-row { display: grid; grid-template-columns: 30px 1fr 220px 90px; gap: var(--space-m); align-items: center; min-height: 48px; border-top: 1px solid var(--border-subtle); }
+  .sync-row:first-child { border-top: 0; }
+  .sync-row b { color: var(--text-section); font-weight: 600; display: block; }
+  .sync-row span.sub { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .sync-row .bar { height: 6px; border-radius: var(--radius-pill); background: var(--scroll-track); overflow: hidden; }
+  .sync-row .bar i { display: block; height: 100%; background: var(--acc); }
+  .sync-row .n { text-align: right; color: var(--text-secondary); font-variant-numeric: tabular-nums; font-size: var(--font-body-size); }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">First run, import and login</h1>
+<p class="sheet-note">Four short steps: modules, YouTube import, Twitch login, first sync. Every step can be skipped and reopened from Settings. The importer takes the Takeout ZIP as-is, searches it for any file with “subscriptions” in its name, and reads CSV, OPML or JSON (also NewPipe / Invidious exports). Re-import is a merge with a preview, never a wipe (handover 5). Twitch uses the device-code flow so no client secret ships in the binary (handover 4.2).</p>
+
+<div class="state-label">A · Step 1: choose modules (preset sets the defaults; open question 11)</div>
+<div class="frame wizard" data-title="Welcome to Minimal Feed">
+  <div class="main">
+    <div class="wz">
+      <div class="steps" data-step="1"></div>
+      <section class="card">
+        <h2>What should this app do for you?</h2>
+        <p class="lead">Pick a starting point. You can switch any module on or off later in Settings; switched-off modules are not loaded at all.</p>
+        <div class="presets">
+          <button class="preset"><b>Feed reader</b><span>YouTube, Twitch, search, player</span></button>
+          <button class="preset on"><b>Feed + planner</b><span>Adds tasks, calendar, workouts, groceries, focus timer</span></button>
+          <button class="preset"><b>Everything</b><span>Adds the reading &amp; gaming diary</span></button>
+        </div>
+        <div class="mods" id="modsA"></div>
+        <div class="foot"><span class="muted">About 45 MB of memory with these modules, before any video plays.</span>
+          <button class="btn ghost" style="margin-left:auto">Skip setup</button><button class="btn">Continue</button></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · Step 2: YouTube import, same step row as the YouTube page’s first run; a file is being dragged in</div>
+<div class="frame wizard" data-title="Import YouTube subscriptions">
+  <div class="main">
+    <div class="wz">
+      <div class="steps" data-step="2"></div>
+      <div class="fr faded" style="--acc:var(--accent-youtube)">
+        <div class="fr-head"><h2>Bring your YouTube subscriptions</h2><p>Export them once from Google Takeout, then hand the file to this app. No Google login.</p></div>
+        <div data-steps="youtube"></div>
+      </div>
+      <div class="wz-foot"><button class="btn ghost small"><i data-icon="link"></i>Add channels by hand instead</button><button class="btn ghost" style="margin-left:auto">Back</button><button class="btn secondary">Skip</button></div>
+    </div>
+    <div class="drop-over"><div class="in"><div class="tray"><i data-icon="import"></i></div><b>Drop to import</b><span>takeout-20261114T090212Z-001.zip · 1.2 MB</span></div></div>
+  </div>
+</div>
+
+<div class="state-label">C · Re-import preview (merge): 12 new, 3 removed, 141 unchanged, nothing applied until confirmed</div>
+<div class="frame" data-page="settings" data-title="Settings" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries">
+  <div class="main">
+    <div class="scrim">
+      <div class="dialog" style="width:620px">
+        <h2>Review import</h2>
+        <p>From <span class="mono">subscriptions.csv</span> in takeout-20261114T090212Z-001.zip. Nothing changes until you confirm.</p>
+        <div class="diff-head"><span class="pill-tag ok">12 new</span><span class="pill-tag warn">3 no longer subscribed</span><span class="pill-tag">141 unchanged</span></div>
+        <div class="diff-list" id="diffC"></div>
+        <label style="display:flex;gap:10px;align-items:center;color:var(--text-secondary)"><span class="checkbox on" style="--cb:var(--accent-youtube)"><i data-icon="check"></i></span>Never remove channels I added by hand (2 kept, not shown here)</label>
+        <div class="row-end"><button class="btn ghost">Cancel</button><button class="btn" style="--btn-bg:var(--accent-youtube);--btn-fg:var(--text-onAccent)">Add 12, remove 3</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">D · Import error: no subscriptions file in the ZIP; the step to redo is marked</div>
+<div class="frame wizard" data-title="Import YouTube subscriptions">
+  <div class="main">
+    <div class="wz">
+      <div class="steps" data-step="2"></div>
+      <div class="fr" style="--acc:var(--accent-youtube)">
+        <div class="fr-head"><h2>Bring your YouTube subscriptions</h2></div>
+        <div class="banner error" style="width:1206px;margin-bottom:20px"><i data-icon="error"></i><span class="grow"><b>No subscriptions list in that ZIP.</b> It has 214 files (history, playlists) but none named “subscriptions”. Redo step 2 and make sure <b>subscriptions</b> is ticked.</span></div>
+        <div data-steps="youtube" data-states="done,current"></div>
+      </div>
+      <div class="wz-foot"><span class="muted">Checked: takeout-20261101T…zip · 18.2 MB · 214 files</span><button class="btn ghost" style="margin-left:auto">Back</button><button class="btn secondary">Skip</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">E · Step 3: Twitch login, same step row as the Twitch page’s first run (waiting for approval)</div>
+<div class="frame wizard" data-title="Connect Twitch">
+  <div class="main">
+    <div class="wz">
+      <div class="steps" data-step="3"></div>
+      <div class="fr" style="--acc:var(--accent-twitch)">
+        <div class="fr-head"><h2>Connect your Twitch follows</h2><p>Twitch has no export file, so the app asks Twitch directly. It can only read who you follow and who is live. The token is kept in the Windows Credential Manager.</p></div>
+        <div data-steps="twitch" data-states=",,,current"></div>
+      </div>
+      <div class="wz-foot"><button class="btn ghost small"><i data-icon="plus"></i>Add channels by name instead</button><button class="btn ghost" style="margin-left:auto">Back</button><button class="btn secondary">Skip</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">F · Step 4: first sync (runs in the background; “Go to Daily Feed” works right away)</div>
+<div class="frame wizard" data-title="Almost done">
+  <div class="main">
+    <div class="wz">
+      <div class="steps" data-step="4"></div>
+      <section class="card">
+        <h2>Getting your feeds</h2>
+        <p class="lead">Channels are fetched a few at a time so nothing gets rate-limited. You can start using the app now; new videos fill in as they arrive.</p>
+        <div class="sync">
+          <div class="sync-row" style="--acc:var(--accent-youtube)"><span style="color:var(--accent-youtube)"><i data-icon="youtube"></i></span><div><b>YouTube</b><span class="sub">153 channels from Takeout</span></div><div class="bar"><i style="width:42%"></i></div><span class="n">64 / 153</span></div>
+          <div class="sync-row" style="--acc:var(--accent-twitch)"><span style="color:var(--accent-twitch)"><i data-icon="twitch"></i></span><div><b>Twitch</b><span class="sub">Signed in · 41 follows</span></div><div class="bar"><i style="width:100%"></i></div><span class="n" style="color:var(--status-success)">Done</span></div>
+          <div class="sync-row" style="--acc:var(--accent-home)"><span style="color:var(--text-tertiary)"><i data-icon="warning"></i></span><div><b>3 channels need a look</b><span class="sub">Two returned 404 (will retry later), one was deleted</span></div><span></span><button class="btn ghost small" style="justify-self:end">Show</button></div>
+        </div>
+        <div class="foot"><span class="muted">Check for new videos: every 15 min · change in Settings › Feeds</span><button class="btn" style="margin-left:auto">Go to Daily Feed</button></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script src="../steps.js"></script>
+<script>
+  const STEPS = ['Modules', 'YouTube', 'Twitch', 'Sync'];
+  document.querySelectorAll('[data-step]').forEach(el => {
+    const cur = +el.dataset.step;
+    el.innerHTML = STEPS.map((s, i) => `${i ? '<span class="ln"></span>' : ''}<span class="s${i + 1 === cur ? ' on' : i + 1 < cur ? ' done' : ''}"><i>${i + 1 < cur ? icon('check') : i + 1}</i>${s}</span>`).join('');
+  });
+  const MODS = [
+    ['youtube', 'YouTube', 'Feed from your subscriptions', '~4 MB', true, 'var(--accent-youtube)'],
+    ['twitch', 'Twitch', 'Live now + past broadcasts', '~3 MB', true, 'var(--accent-twitch)'],
+    ['check', 'Tasks', 'Cards on the Daily Feed', '<1 MB', true, 'var(--accent-home)'],
+    ['calendar', 'Calendar', 'Deadlines, occasions, reminders', '<1 MB', true, 'var(--accent-calendar)'],
+    ['workouts', 'Workouts', 'Log sets, suggested progression', '<1 MB', true, 'var(--accent-workouts)'],
+    ['groceries', 'Groceries', 'List shown on grocery day', '<1 MB', true, 'var(--accent-groceries)'],
+    ['timer', 'Focus timer', 'Work / break timer with streak', '<1 MB', true, 'var(--accent-home)'],
+    ['diary', 'Reading & gaming diary', 'What you read and play', '<1 MB', false, 'var(--accent-diary)']
+  ];
+  document.getElementById('modsA').innerHTML = MODS.map(([ic, n, d, c, on, acc]) =>
+    `<div class="mod" style="--acc:${acc}"><span class="mi">${icon(ic)}</span><div class="t"><b>${n}</b><span>${d}</span></div><span class="cost">${c}</span><span class="toggle${on ? ' on' : ''}" style="--tog:${acc}"></span></div>`).join('');
+  const NEW = ['Kurzgesagt – In a Nutshell', 'Japanese Ammo with Misa', 'Easy French', 'Pasta Grannies'];
+  const RM = ['Old Gaming News', 'Tech Deals Daily', 'Ambient Rain 24/7'];
+  document.getElementById('diffC').innerHTML =
+    `<div class="diff-group"><span style="color:var(--status-success)">+ 12 new</span></div>` +
+    NEW.map(n => `<div class="diff-row"><span class="checkbox on" style="--cb:var(--accent-youtube)">${icon('check')}</span><span class="av"></span><span class="grow">${MK.esc(n)}</span><span class="sub">will be added</span></div>`).join('') +
+    `<div class="diff-row"><span class="sub" style="padding-left:32px">+ 8 more</span></div>` +
+    `<div class="diff-group"><span style="color:var(--status-warning)">− 3 not in the file</span><span style="font-weight:400;color:var(--text-tertiary)">their saved videos stay in search</span></div>` +
+    RM.map(n => `<div class="diff-row rm"><span class="checkbox on" style="--cb:var(--accent-youtube)">${icon('check')}</span><span class="av"></span><span class="grow">${MK.esc(n)}</span><span class="sub">will be removed</span></div>`).join('');
+  document.querySelectorAll('i[data-icon]').forEach(el => { el.outerHTML = icon(el.dataset.icon, el.className); });
+</script>
+</body>
+</html>

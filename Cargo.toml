@@ -1,0 +1,30 @@
+[workspace]
+members = ["crates/app","crates/core", "crates/tasks", "crates/workouts", "crates/groceries", "crates/focus", "crates/calendar", "crates/diary", "crates/music"]
+resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Dependencies (Slint above all) are optimized even in dev builds: unoptimized Slint
+# cannot hold 60 fps while the task deck animates. No debug info for them: nobody steps
+# into Slint, and it was most of the 300 MB .pdb and the link time.
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+# Line tables only: panics and backtraces keep file:line, without full variable info.
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+# Incremental caches grow by gigabytes and C: is nearly full, so only for the app crate,
+# where reusing the compiled Slint code (a 15 MB generated app.rs) pays off.
+incremental = false
+
+# opt-level 0 halves its full compile (332 s -> 154 s); Slint itself stays at opt-level 3 above.
+[profile.dev.package.minimal-feed]
+opt-level = 0
+incremental = true

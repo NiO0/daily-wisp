@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Feed first run</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* First boot of the YouTube / Twitch page (no channels yet): the page is empty except for one centred block —
+     a heading and a horizontal row of step cards joined by arrows (styles in base.css, steps in steps.js).
+     This sheet only adds the result card shown after the import or login. */
+  .result { width: 560px; display: flex; flex-direction: column; gap: 14px; padding: 26px 28px; }
+  .result .top { display: flex; gap: 14px; align-items: center; }
+  .result .ok { width: 44px; height: 44px; border-radius: var(--radius-pill); background: var(--status-successBg); color: var(--status-success); display: grid; place-items: center; flex: none; }
+  .result .ok .ic { width: 24px; height: 24px; }
+  .result b.t { font-size: var(--font-cardTitle-size); color: var(--text-section); display: block; }
+  .result .prog { display: flex; align-items: center; gap: 12px; color: var(--text-secondary); font-size: var(--font-body-size); }
+  .result .prog .bar { flex: 1; height: 6px; border-radius: var(--radius-pill); background: var(--scroll-track); overflow: hidden; }
+  .result .prog .bar i { display: block; height: 100%; background: var(--acc); }
+  .result .row-end { display: flex; justify-content: flex-end; gap: var(--space-s); }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Feed pages: first run</h1>
+<p class="sheet-note">Shown when the YouTube or Twitch page is opened with no channels yet (first boot, or after every channel was removed). The page is otherwise empty: one centred block with a horizontal row of steps and arrows between them. YouTube imports a Google Takeout file (no Google login). Twitch has no export file, so its steps are a device-code login, after which the follows load by themselves. The same flow opens from Settings › Accounts › Import.</p>
+
+<div class="state-label">A · YouTube, first boot: 5 steps, the last one is the drop target with “Open file…”</div>
+<div class="frame" data-page="youtube" data-title="YouTube">
+  <div class="main">
+    <div class="fr" style="--acc:var(--accent-youtube)">
+      <div class="fr-head">
+        <div class="logo"><i data-icon="youtube"></i></div>
+        <h2>Bring your YouTube subscriptions</h2>
+        <p>Export them once from Google Takeout, then hand the file to this app. No Google login, takes about 5 minutes.</p>
+      </div>
+      <div data-steps="youtube"></div>
+      <div class="fr-foot"><span>Already have a CSV, OPML or a NewPipe / Invidious export? Drop that instead.</span><button class="btn ghost small"><i data-icon="link"></i>Add a channel by link</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · YouTube, file dragged over the window: the whole page becomes the drop zone</div>
+<div class="frame" data-page="youtube" data-title="YouTube">
+  <div class="main">
+    <div class="fr faded" style="--acc:var(--accent-youtube)">
+      <div class="fr-head"><div class="logo"><i data-icon="youtube"></i></div><h2>Bring your YouTube subscriptions</h2><p>Export them once from Google Takeout, then hand the file to this app.</p></div>
+      <div data-steps="youtube"></div>
+    </div>
+    <div class="drop-over"><div class="in"><div class="tray"><i data-icon="import"></i></div><b>Drop to import</b><span>takeout-20261114T090212Z-001.zip · 1.2 MB</span></div></div>
+  </div>
+</div>
+
+<div class="state-label">C · YouTube, imported: channels found, videos filling in (the grid replaces this block as they arrive)</div>
+<div class="frame" data-page="youtube" data-title="YouTube">
+  <div class="main">
+    <div class="fr" style="--acc:var(--accent-youtube)">
+      <section class="card result">
+        <div class="top"><span class="ok"><i data-icon="check"></i></span><div><b class="t">153 channels imported</b><span class="muted">from subscriptions.csv in takeout-20261114T090212Z-001.zip</span></div></div>
+        <div class="prog"><div class="bar"><i style="width:42%"></i></div>Getting latest videos · 64 / 153</div>
+        <div class="row-end"><button class="btn ghost small">Undo import</button><button class="btn small" style="--btn-bg:var(--accent-youtube);--btn-fg:var(--text-onAccent)">Show feed</button></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">D · YouTube, wrong file: the step that went wrong is marked, with what to fix</div>
+<div class="frame" data-page="youtube" data-title="YouTube">
+  <div class="main">
+    <div class="fr" style="--acc:var(--accent-youtube)">
+      <div class="fr-head"><div class="logo"><i data-icon="youtube"></i></div><h2>Bring your YouTube subscriptions</h2></div>
+      <div class="banner error" style="width:1206px;margin-bottom:20px"><i data-icon="error"></i><span class="grow"><b>No subscriptions list in that ZIP.</b> It has 214 files (history, playlists) but none named “subscriptions”. Redo step 2 and make sure <b>subscriptions</b> is ticked.</span></div>
+      <div data-steps="youtube" data-states="done,current"></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">E · Twitch, first boot: 4 steps, code already generated, waiting for approval</div>
+<div class="frame" data-page="twitch" data-title="Twitch">
+  <div class="main">
+    <div class="fr" style="--acc:var(--accent-twitch)">
+      <div class="fr-head">
+        <div class="logo"><i data-icon="twitch"></i></div>
+        <h2>Connect your Twitch follows</h2>
+        <p>Twitch has no export file, so the app asks Twitch directly. It can only read who you follow and who is live; it cannot chat or change anything.</p>
+      </div>
+      <div data-steps="twitch" data-states=",,,current"></div>
+      <div class="fr-foot"><span>Rather not log in?</span><button class="btn ghost small"><i data-icon="plus"></i>Add channels by name</button></div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">F · Twitch, approved: follows loaded, live channels first</div>
+<div class="frame" data-page="twitch" data-title="Twitch">
+  <div class="main">
+    <div class="fr" style="--acc:var(--accent-twitch)">
+      <div data-steps="twitch" data-states="done,done,done,done" style="margin-bottom:28px"></div>
+      <section class="card result">
+        <div class="top"><span class="ok"><i data-icon="check"></i></span><div><b class="t">Connected · 41 channels you follow</b><span class="muted">4 are live right now</span></div></div>
+        <div class="prog"><div class="bar"><i style="width:100%"></i></div>Done</div>
+        <div class="row-end"><button class="btn small" style="--btn-bg:var(--accent-twitch);--btn-fg:var(--text-onAccent)">Show who’s live</button></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script src="../steps.js"></script>
+</body>
+</html>

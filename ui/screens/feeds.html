@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Feed screens</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  .feed-layout { flex: 1; display: grid; grid-template-columns: 943px 329px; gap: 28px; padding-top: 22px; min-height: 0; }
+  .feed-layout.no-panel { grid-template-columns: 1fr; }
+  .feed-col { display: flex; flex-direction: column; min-height: 0; }
+  .feed-col .toolbar { margin: 16px 0 16px; }
+  .feed-col .feed-grid { overflow: hidden; }
+  .toolbar .right { margin-left: auto; display: flex; align-items: center; gap: var(--space-m); }
+  .section-h { display: flex; align-items: center; gap: var(--space-s); font-size: var(--font-cardTitle-size); font-weight: 600; color: var(--text-section); margin: 4px 0 14px; }
+  .section-h .live-dot { width: 9px; height: 9px; }
+  .live-row { display: grid; grid-template-columns: repeat(4, var(--size-feedCardWidth)); gap: var(--space-gutter); margin-bottom: 28px; }
+
+  .ch-panel { height: 917px; padding: 24px 10px 0 18px; gap: 0; }
+  .ch-panel .card-head { margin-bottom: 12px; padding-right: 8px; }
+  .ch-panel .list-scroll { overflow: hidden; flex: 1; position: relative; }
+  .ch-panel .list-scroll::after { content: ""; position: absolute; right: 0; top: 8px; width: 4px; height: 70px; border-radius: 4px; background: var(--scroll-thumb); }
+  .channel-row.all .av { display: grid; place-items: center; background: var(--bg-inset); color: var(--text-secondary); }
+  .channel-row .n { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .channel-row.quiet .grow { color: var(--text-tertiary); }
+
+  .results { display: flex; flex-direction: column; gap: 0; }
+  .result { display: grid; grid-template-columns: 64px 1fr auto; gap: 16px; align-items: center; padding: 14px 4px; border-bottom: 1px solid var(--border-subtle); }
+  .result .av { width: 64px; height: 64px; border-radius: var(--radius-pill); background: var(--bg-thumbPlaceholder); }
+  .result h4 { font-size: var(--font-cardTitle-size); font-weight: 600; color: var(--text-section); }
+  .result p { color: var(--text-secondary); font-size: var(--font-body-size); }
+  .find-head { display: flex; gap: var(--space-m); align-items: center; }
+  .find-head .search { flex: 1; }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Feeds: YouTube and Twitch</h1>
+<p class="sheet-note">The search pill <b>filters your own feed</b> (local search). Finding <b>new</b> channels is a separate action ("Find channels") that opens its own results view with an Add button per result. Grids are virtualized: only visible rows exist as widgets. Thumbnails are cropped to the 301 × 205 slot with "cover".</p>
+
+<div class="state-label">A · YouTube feed (Figma layout: 3 columns + Channels Filter) with chips, refresh and Find channels</div>
+<div class="frame" data-page="youtube" data-title="YouTube Feed">
+  <div class="main">
+    <div class="feed-layout">
+      <div class="feed-col">
+        <div class="search"><input placeholder="Search your feed"><i data-icon="search"></i></div>
+        <div class="toolbar">
+          <button class="chip on">All</button><button class="chip">Unwatched <span class="n">23</span></button><button class="chip">Hide Shorts</button>
+          <div class="right"><span class="updated">Updated 4 min ago</span><button class="icon-btn flat" aria-label="Refresh now"><i data-icon="refresh"></i></button>
+            <button class="btn secondary small"><i data-icon="plus"></i>Find channels</button></div>
+        </div>
+        <div class="feed-grid" data-feed="youtube" data-n="9"></div>
+      </div>
+      <section class="card ch-panel">
+        <div class="card-head"><h2 class="card-title small">Channels Filter</h2><span class="count">214</span></div>
+        <div class="list-scroll" data-channels="yt"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · Twitch feed: "Live now" row above recent broadcasts (VODs), viewer counts, chips</div>
+<div class="frame" data-page="twitch" data-title="Twitch Feed">
+  <div class="main">
+    <div class="feed-layout no-panel">
+      <div class="feed-col">
+        <div class="search"><input placeholder="Search your feed"><i data-icon="search"></i></div>
+        <div class="toolbar">
+          <button class="chip on">All</button><button class="chip">Live <span class="n">4</span></button><button class="chip">Unwatched</button>
+          <div class="right"><span class="updated">Live status 1 min ago · VODs 12 min ago</span><button class="icon-btn flat" aria-label="Refresh now"><i data-icon="refresh"></i></button>
+            <button class="btn secondary small"><i data-icon="plus"></i>Find channels</button></div>
+        </div>
+        <div class="section-h"><span class="live-dot"></span>Live now <span class="count">4</span></div>
+        <div class="live-row" data-feed="twitch-live"></div>
+        <div class="section-h">Recent broadcasts</div>
+        <div class="feed-grid" data-feed="twitch-vod" data-n="4"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">C · Loading (first load or after import): skeleton cards; chips and search stay usable. Static: no shimmer animation.</div>
+<div class="frame" data-page="youtube" data-title="YouTube Feed">
+  <div class="main">
+    <div class="feed-layout">
+      <div class="feed-col">
+        <div class="search"><input placeholder="Search your feed"><i data-icon="search"></i></div>
+        <div class="toolbar"><button class="chip on">All</button><button class="chip">Unwatched</button><button class="chip">Hide Shorts</button>
+          <div class="right"><span class="updated">Checking 214 channels… 38 done</span><button class="btn secondary small"><i data-icon="plus"></i>Find channels</button></div></div>
+        <div class="feed-grid" data-skeleton="9"></div>
+      </div>
+      <section class="card ch-panel">
+        <div class="card-head"><h2 class="card-title small">Channels Filter</h2></div>
+        <div class="list-scroll"><div class="list" style="gap:16px" data-skel-rows="11"></div></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">D · Empty: no channels yet</div>
+<div class="frame" data-page="youtube" data-title="YouTube Feed">
+  <div class="main">
+    <div class="feed-layout no-panel">
+      <div class="feed-col">
+        <div class="search" style="opacity:.6"><input placeholder="Search your feed" disabled><i data-icon="search"></i></div>
+        <div class="empty" style="margin-top:120px">
+          <div class="art"><i data-icon="youtube"></i></div>
+          <h3>No channels yet</h3>
+          <p>Import your YouTube subscriptions from a Google Takeout file, or find channels one by one.</p>
+          <div style="display:flex;gap:8px"><button class="btn"><i data-icon="import"></i>Import subscriptions</button><button class="btn secondary">Find channels</button></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">E · Error banner (source unavailable) + offline banner; cached items stay visible</div>
+<div class="frame" data-page="twitch" data-title="Twitch Feed">
+  <div class="main">
+    <div class="feed-layout no-panel">
+      <div class="feed-col">
+        <div class="search"><input placeholder="Search your feed"><i data-icon="search"></i></div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
+          <div class="banner warning"><i data-icon="offline"></i><span class="grow">You’re offline. Showing what was cached at 13:42. Live status may be out of date.</span></div>
+          <div class="banner error"><i data-icon="error"></i><span class="grow"><b>Twitch didn’t respond.</b> Your login may have expired, or Twitch is down. Last successful sync 13:42.</span>
+            <button class="btn small">Retry</button><button class="btn small">Log in again</button></div>
+        </div>
+        <div class="toolbar"><button class="chip on">All</button><button class="chip">Live</button><button class="chip">Unwatched</button>
+          <div class="right"><span class="updated">Last updated 13:42</span></div></div>
+        <div class="feed-grid" data-feed="twitch-vod" data-n="8" data-from="0"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">F · Find new channels (separate view, not the feed filter): results with Add per result</div>
+<div class="frame" data-page="youtube" data-title="Find YouTube channels">
+  <div class="main">
+    <div class="feed-layout no-panel">
+      <div class="feed-col" style="max-width:943px">
+        <div class="find-head">
+          <button class="btn ghost small"><i data-icon="chevronLeft"></i>Back to feed</button>
+          <div class="search"><input value="japanese listening"><i data-icon="search"></i></div>
+        </div>
+        <p class="muted" style="margin:16px 0 4px">6 channels on YouTube · results come from YouTube, not your feed</p>
+        <div class="results" id="results"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">G · Filtered to one channel that has no recent uploads (500-channel list is virtualized)</div>
+<div class="frame" data-page="youtube" data-title="YouTube Feed">
+  <div class="main">
+    <div class="feed-layout">
+      <div class="feed-col">
+        <div class="search"><input placeholder="Search Tom Scott"><i data-icon="search"></i></div>
+        <div class="toolbar"><button class="chip on">All</button><button class="chip">Unwatched</button>
+          <div class="right"><span class="updated">Updated 4 min ago</span></div></div>
+        <div class="empty" style="margin-top:110px">
+          <div class="art"><i data-icon="hourglass"></i></div>
+          <h3>Nothing new from Tom Scott</h3>
+          <p>The last upload was 14 months ago. The channel stays in your list until you remove it.</p>
+          <div style="display:flex;gap:8px"><button class="btn secondary">Show all channels</button><button class="btn ghost">Remove channel</button></div>
+        </div>
+      </div>
+      <section class="card ch-panel">
+        <div class="card-head"><h2 class="card-title small">Channels Filter</h2><span class="count">500</span></div>
+        <div class="list-scroll" data-channels="quiet"></div>
+      </section>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  const pad = (arr, n) => Array.from({ length: n }, (_, i) => arr[i % arr.length]);
+  document.querySelectorAll('[data-feed]').forEach(el => {
+    const kind = el.dataset.feed, n = +el.dataset.n || 4;
+    if (kind === 'youtube') el.innerHTML = pad(FX.youtube, n).map(v => MK.feedCard(v)).join('');
+    if (kind === 'twitch-live') el.innerHTML = FX.twitch.filter(v => v.live).map(v => MK.feedCard(v, { platform: 'tw' })).join('');
+    if (kind === 'twitch-vod') el.innerHTML = pad(FX.twitch.filter(v => !v.live), n).map(v => MK.feedCard(v, { platform: 'tw' })).join('');
+  });
+  // first YouTube card shows the hover state (per-card actions)
+  document.querySelector('[data-feed="youtube"] .feed-card').classList.add('hover');
+  document.querySelectorAll('[data-skeleton]').forEach(el => el.innerHTML = Array.from({ length: +el.dataset.skeleton }, MK.skeletonCard).join(''));
+  document.querySelectorAll('[data-skel-rows]').forEach(el => el.innerHTML = Array.from({ length: +el.dataset.skelRows }, () =>
+    `<div style="display:flex;gap:16px;align-items:center"><span class="skel" style="width:47px;height:47px;border-radius:50%;background:var(--bg-thumbDimmed)"></span><span class="skel line" style="width:130px;background:var(--bg-thumbDimmed)"></span></div>`).join(''));
+
+  const names = ['Kurzgesagt – In a Nutshell', 'Japanese Ammo with Misa', 'Easy French', 'Jeff Nippard', 'Pasta Grannies', 'Ragnarok Throwback', 'Hydraulic Press Channel', 'A Channel With A Really Quite Long Name Indeed', 'Tom Scott Plus', 'Comprehensible Japanese', 'Veritasium', 'Sabine Hossenfelder'];
+  document.querySelectorAll('[data-channels]').forEach(el => {
+    const quiet = el.dataset.channels === 'quiet';
+    const rows = [`<div class="channel-row all${quiet ? '' : ' selected'}"><span class="av">${icon('youtube')}</span><span class="grow">All channels</span></div>`]
+      .concat(names.slice(0, 12).map((n, i) => {
+        const sel = quiet && n === 'Tom Scott Plus';
+        return `<div class="channel-row${sel ? ' selected quiet' : ''}"><span class="av"></span><span class="grow">${sel ? 'Tom Scott' : n}<div class="sub">${sel ? 'Last upload 14 months ago' : (i % 3 === 0 ? (i + 2) + ' new' : '')}</div></span></div>`;
+      }));
+    el.innerHTML = rows.slice(0, 13).join('');
+  });
+
+  const res = [
+    ['Comprehensible Japanese', '412K subscribers · Japanese input for all levels', 'Added'],
+    ['Japanese Listening Practice', '88K subscribers · Daily 10-minute listening drills', 'Add'],
+    ['Nihongo no Mori', '1.1M subscribers · JLPT N5–N1 grammar', 'Add'],
+    ['Learn Japanese with JapanesePod101', '3.7M subscribers', 'Add'],
+    ['Yuyu no Nihongo Podcast', '320K subscribers · Natural conversation in Japanese with transcripts in the description of every episode', 'Add'],
+    ['Slow Japanese Stories', '2.4K subscribers · No uploads in the last year', 'Add']
+  ];
+  document.getElementById('results').innerHTML = res.map(([n, d, s]) => `<div class="result"><span class="av"></span><div><h4>${n}</h4><p>${d}</p></div>
+    ${s === 'Added' ? `<span class="pill-tag ok">${icon('check')}In your feed</span>` : `<button class="btn small secondary">${icon('plus')}Add</button>`}</div>`).join('');
+</script>
+</body>
+</html>

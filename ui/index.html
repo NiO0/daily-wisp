@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Minimal Feed mockups</title>
+<link rel="stylesheet" href="base.css">
+<style>
+  /* Start page for reviewing the mockups: one card per sheet. Mockup tooling only, not part of the app. */
+  body { max-width: 1200px; margin: 0 auto; }
+  .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+  .grid a { text-decoration: none; color: inherit; }
+  .sheet-card { padding: 0; overflow: hidden; gap: 0; }
+  .sheet-card img { width: 100%; height: 190px; object-fit: cover; object-position: top left; display: block; border-bottom: 1px solid var(--border-card); }
+  .sheet-card .txt { padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 4px; }
+  .sheet-card b { color: var(--text-section); font-size: var(--font-cardTitle-size); }
+  .sheet-card span { color: var(--text-tertiary); font-size: var(--font-body-size); }
+  .grid a:hover .sheet-card { border-color: var(--accent-home); }
+  h2.group { font-size: 13px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--text-tertiary); margin: 32px 0 12px; }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Minimal Feed: mockups</h1>
+<p class="sheet-note">Click a sheet to open it. Each sheet shows one page in several states, labelled A, B, C… Hover the sidebar buttons and feed cards to see tooltips and hover actions. These are visual drafts only; nothing is clickable beyond hover.</p>
+
+<h2 class="group">Feed reader</h2>
+<div class="grid">
+  <a href="screens/feeds-first-run.html"><div class="card sheet-card"><img src="shots/feeds-first-run-0.png" alt=""><div class="txt"><b>YouTube / Twitch first run</b><span>Step rows: Takeout import, Twitch code login</span></div></div></a>
+  <a href="screens/feeds.html"><div class="card sheet-card"><img src="shots/feeds-0.png" alt=""><div class="txt"><b>Feeds</b><span>YouTube grid, Twitch live row, loading, errors</span></div></div></a>
+  <a href="screens/player.html"><div class="card sheet-card"><img src="shots/player-0.png" alt=""><div class="txt"><b>Player</b><span>Playing, resolving, error, mini player</span></div></div></a>
+  <a href="screens/onboarding.html"><div class="card sheet-card"><img src="shots/onboarding-0.png" alt=""><div class="txt"><b>Setup wizard</b><span>Modules, import, re-import review, sync</span></div></div></a>
+</div>
+
+<h2 class="group">Planner</h2>
+<div class="grid">
+  <a href="screens/home.html"><div class="card sheet-card"><img src="shots/home-0.png" alt=""><div class="txt"><b>Daily Feed (home)</b><span>7 layouts by which modules are on today</span></div></div></a>
+  <a href="screens/workouts.html"><div class="card sheet-card"><img src="shots/workouts-0.png" alt=""><div class="txt"><b>Workouts</b><span>Session, progression, exercise detail</span></div></div></a>
+  <a href="screens/calendar.html"><div class="card sheet-card"><img src="shots/calendar-0.png" alt=""><div class="txt"><b>Calendar</b><span>Month, add dialog, agenda, reminder</span></div></div></a>
+  <a href="screens/groceries.html"><div class="card sheet-card"><img src="shots/groceries-0.png" alt=""><div class="txt"><b>Groceries</b><span>By aisle, shopping mode, staples</span></div></div></a>
+  <a href="screens/diary.html"><div class="card sheet-card"><img src="shots/diary-0.png" alt=""><div class="txt"><b>Diary</b><span>Reading and gaming, covers on/off</span></div></div></a>
+  <a href="screens/settings.html"><div class="card sheet-card"><img src="shots/settings-0.png" alt=""><div class="txt"><b>Settings</b><span>Modules, schedules, themes, data</span></div></div></a>
+</div>
+</body>
+</html>

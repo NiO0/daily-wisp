@@ -1,0 +1,8 @@
+[package]
+name = "minimal-feed-groceries"
+version = "0.1.0"
+edition = "2021"
+description = "Groceries module: the to-buy list by aisle, shown on grocery day, in its own groceries_ tables"
+
+[dependencies]
+minimal-feed-core = { path = "../core", default-features = false }

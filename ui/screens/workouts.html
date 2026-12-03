@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Workouts</title>
+<link rel="stylesheet" href="../base.css">
+<style>
+  /* Page = today's session (left, wide) + plan/progress column (right). Same white cards, inset rows and set pills as the home widget. */
+  .wo-layout { flex: 1; display: grid; grid-template-columns: 1fr 390px; gap: var(--space-widgetGap); padding-top: 22px; padding-bottom: 24px; min-height: 0; }
+  .wo-col { display: flex; flex-direction: column; gap: var(--space-widgetGap); min-height: 0; min-width: 0; }
+  .wo-head-extra { display: flex; align-items: center; gap: var(--space-s); margin-left: var(--space-xl); }
+
+  .ex { background: var(--bg-inset); border-radius: var(--radius-inset); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .ex .top { display: flex; align-items: baseline; gap: 8px; }
+  .ex .name { font-weight: 600; color: var(--text-section); font-size: var(--font-cardTitle-size); }
+  .ex .lvl { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .ex .tgt { margin-left: auto; color: var(--text-tertiary); font-size: var(--font-body-size); white-space: nowrap; }
+  .ex .row { display: flex; align-items: center; gap: var(--space-m); }
+  .ex .note { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .ex.complete .name::after { content: " ✓"; color: var(--accent-workouts); }
+  .ex.active { background: var(--bg-card); box-shadow: inset 0 0 0 1.5px var(--accent-workouts); }
+  .sets { display: flex; gap: 6px; }
+  .set { height: 30px; min-width: 44px; padding: 0 10px; border-radius: var(--radius-pill); display: grid; place-items: center; font-size: var(--font-body-size);
+    font-variant-numeric: tabular-nums; background: var(--bg-card); box-shadow: inset 0 0 0 1px var(--border-card); color: var(--text-secondary); }
+  .set.done { background: var(--accent-workouts); color: var(--text-onAccent); box-shadow: none; font-weight: 600; }
+  .set.next { box-shadow: inset 0 0 0 1.5px var(--accent-workouts); color: var(--accent-workouts); font-weight: 600; }
+  .set.missed { background: var(--status-errorBg); color: var(--status-error); box-shadow: none; font-weight: 600; }
+  .logbar { display: flex; align-items: center; gap: var(--space-m); padding-top: 4px; }
+  .logbar .muted { font-size: var(--font-small-size); }
+
+  .proposal { border-radius: var(--radius-card); background: var(--status-successBg); color: var(--status-success); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
+  .proposal b { color: var(--text-section); }
+  .proposal .row { display: flex; gap: var(--space-s); align-items: center; }
+  .proposal .from { text-decoration: line-through; color: var(--text-tertiary); }
+
+  .week { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; }
+  .week .d { border-radius: var(--radius-inset); background: var(--bg-inset); padding: 8px 6px; text-align: center; display: flex; flex-direction: column; gap: 4px; min-height: 72px; }
+  .week .d .wd { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .week .d .n { color: var(--text-section); font-weight: 600; }
+  .week .d .t { font-size: var(--font-small-size); color: var(--text-secondary); }
+  .week .d.rest { background: none; box-shadow: inset 0 0 0 1px var(--border-subtle); }
+  .week .d.rest .t { color: var(--text-tertiary); }
+  .week .d.today { background: var(--bg-card); box-shadow: inset 0 0 0 1.5px var(--accent-workouts); }
+  .week .d i.dot { width: 6px; height: 6px; border-radius: var(--radius-pill); margin: 2px auto 0; display: block; }
+
+  .prog-row { display: grid; grid-template-columns: 1fr 120px 92px; align-items: center; gap: var(--space-m); min-height: 56px; border-top: 1px solid var(--border-subtle); }
+  .prog-row:first-of-type { border-top: 0; }
+  .prog-row b { display: block; color: var(--text-section); font-weight: 600; }
+  .prog-row span { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .prog-row .val { text-align: right; color: var(--text-section); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .prog-row .val small { display: block; font-weight: 400; color: var(--status-success); font-size: var(--font-small-size); }
+  .prog-row .pr { color: var(--accent-homeText); display: inline-flex; align-items: center; gap: 3px; }
+  .prog-row .pr .ic { width: 14px; height: 14px; }
+
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: var(--space-m); }
+  .stat { background: var(--bg-inset); border-radius: var(--radius-inset); padding: 12px 14px; }
+  .stat .k { color: var(--text-tertiary); font-size: var(--font-small-size); }
+  .stat .v { color: var(--text-section); font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+  /* exercise detail */
+  .ex-detail { flex: 1; display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-widgetGap); padding-top: 22px; padding-bottom: 24px; align-items: start; }
+  .chart { height: 220px; position: relative; }
+  .chart svg { width: 100%; height: 100%; }
+  .chart .grid line { stroke: var(--border-subtle); stroke-width: 1; }
+  .chart .axis text { fill: var(--text-tertiary); font-size: 12px; }
+  .chart .ln { fill: none; stroke: var(--accent-workouts); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+  .chart .pt { fill: var(--accent-workouts); }
+  .chart .step { stroke: var(--accent-homeText); stroke-dasharray: 3 4; stroke-width: 1.25; }
+  .chart .step-l { fill: var(--accent-homeText); font-size: 12px; }
+  .hist { display: flex; flex-direction: column; }
+  .hist .r { display: grid; grid-template-columns: 110px 1fr auto; gap: var(--space-m); align-items: center; min-height: 44px; border-top: 1px solid var(--border-subtle); }
+  .hist .r:first-child { border-top: 0; }
+  .hist .r .d { color: var(--text-tertiary); font-size: var(--font-body-size); }
+  .hist .r .why { color: var(--text-secondary); font-size: var(--font-small-size); }
+  .rule-grid { display: grid; grid-template-columns: 150px 1fr; gap: 12px var(--space-l); align-items: center; }
+  .rule-grid > .muted { font-size: var(--font-body-size); }
+  .ladder { display: flex; gap: 6px; flex-wrap: wrap; }
+  .ladder span { height: 28px; padding: 0 11px; border-radius: var(--radius-pill); display: inline-flex; align-items: center; background: var(--bg-inset); color: var(--text-secondary); font-size: var(--font-body-size); }
+  .ladder span.on { background: var(--accent-workouts); color: var(--text-onAccent); font-weight: 600; }
+  .ladder span.done { color: var(--text-tertiary); text-decoration: line-through; }
+</style>
+</head>
+<body>
+<h1 class="sheet-title">Workouts</h1>
+<p class="sheet-note">Today's session on the left, the week and progress on the right. Same set pills as the home widget: tap the outlined pill to log the target reps in one tap, long-press (or the stepper) to change it. Progression is proposed, not applied (handover 19.3): the green card appears only after a session that hit the top of the range. Rest days show the week plan and progress only. Today is Saturday 14 Nov 2026; for this sheet the plan treats it as a training day.</p>
+
+<div class="state-label">A · Training day, session in progress (pull-ups done, push-ups set 3 next)</div>
+<div class="frame" data-page="workouts" data-title="Workouts" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="wo-head-extra"><span class="pill-tag">Upper body · Week 6</span></div>'>
+  <div class="main">
+    <div class="wo-layout">
+      <div class="wo-col">
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Today’s Session</h2><span class="count">2 of 4 done</span>
+            <span class="card-sub" style="margin-left:auto">Started 18:05</span><button class="btn secondary small">Finish session</button></div>
+          <div class="list" id="sessionA"></div>
+          <button class="list-row" style="margin-top:var(--space-listGap);background:none;box-shadow:inset 0 0 0 1px var(--border-control);border-radius:var(--radius-inset);color:var(--text-secondary)"><i data-icon="plus"></i>Add an exercise to today only</button>
+          <div class="card-foot"><i data-icon="info" style="width:16px;height:16px"></i>Tap the outlined set to log the target. Long-press to enter different reps.</div>
+        </section>
+      </div>
+      <div class="wo-col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">This Week</h2><span class="card-sub" style="margin-left:auto">3 of 4 sessions</span></div>
+          <div class="week" id="weekA"></div>
+        </section>
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Progress</h2><div class="seg" style="margin-left:auto"><button class="on">8 weeks</button><button>Year</button></div></div>
+          <div class="stats" style="margin-bottom:12px">
+            <div class="stat"><div class="k">Streak</div><div class="v">6 wk</div></div>
+            <div class="stat"><div class="k">Reps this week</div><div class="v">412</div></div>
+            <div class="stat"><div class="k">New records</div><div class="v">2</div></div>
+          </div>
+          <div id="progA"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">B · Session saved, top of the range reached → progression proposed (one tap to apply, Hold, Undo afterwards)</div>
+<div class="frame" data-page="workouts" data-title="Workouts" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="wo-head-extra"><span class="pill-tag ok"><i data-icon="check"></i>Session saved</span></div>'>
+  <div class="main">
+    <div class="wo-layout">
+      <div class="wo-col">
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Today’s Session</h2><span class="count">4 of 4 done</span><span class="card-sub" style="margin-left:auto">42 min</span></div>
+          <div class="proposal" style="margin-bottom:var(--space-l)">
+            <div class="row"><i data-icon="pr"></i><b>Push-ups: all sets at 10. Ready for the next step?</b></div>
+            <div class="row" style="color:var(--text-body)"><span class="from">Diamond · 3 × 6–10</span><i data-icon="chevronRight" style="width:16px;height:16px"></i><span><b>Diamond, 3 s pause</b> · 3 × 6–10</span></div>
+            <div class="row"><button class="btn small" style="--btn-bg:var(--accent-workouts);--btn-fg:var(--text-onAccent)">Apply from next session</button><button class="btn ghost small">Hold this level</button><span class="muted" style="margin-left:auto;font-size:var(--font-small-size)">Rule: difficulty step, after 2 sessions at the top</span></div>
+          </div>
+          <div class="list" id="sessionB"></div>
+        </section>
+      </div>
+      <div class="wo-col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">This Week</h2><span class="card-sub" style="margin-left:auto">4 of 4 sessions</span></div>
+          <div class="week" id="weekB"></div>
+        </section>
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Progress</h2><div class="seg" style="margin-left:auto"><button class="on">8 weeks</button><button>Year</button></div></div>
+          <div id="progB"></div>
+          <div class="card-foot" style="justify-content:center"><div class="toast"><i data-icon="check"></i>Goblet squat moved to 18 kg<span class="act">Undo</span></div></div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">C · Exercise detail: best set over time, step history (why each change happened), progression rule as data</div>
+<div class="frame" data-page="workouts" data-title="Push-ups" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries"
+     data-title-extra='<div class="wo-head-extra"><button class="btn ghost small"><i data-icon="chevronLeft"></i>All exercises</button></div>'>
+  <div class="main">
+    <div class="ex-detail">
+      <div class="wo-col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Best set</h2><span class="card-sub">reps, by session</span><div class="seg" style="margin-left:auto"><button class="on">8 weeks</button><button>Year</button><button>All</button></div></div>
+          <div class="chart" id="chartC"></div>
+          <div class="legend" style="margin-top:8px"><span><i style="background:var(--accent-workouts)"></i>Best set</span><span><i style="background:var(--accent-homeText)"></i>Level changed (reps reset)</span></div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Changes</h2><span class="card-sub">every target change and its reason</span></div>
+          <div class="hist">
+            <div class="r"><span class="d">Sat 14 Nov</span><span>Proposed: Diamond → <b>Diamond, 3 s pause</b><div class="why">All sets at 10 for 2 sessions</div></span><span class="pill-tag warn">Waiting</span></div>
+            <div class="r"><span class="d">Mon 26 Oct</span><span>Close-grip → <b>Diamond</b>, reps reset to 6<div class="why">All sets at 10 for 2 sessions</div></span><span class="pill-tag ok">Applied</span></div>
+            <div class="r"><span class="d">Thu 15 Oct</span><span>Held at Close-grip<div class="why">Missed target twice (sick week)</div></span><span class="pill-tag">Held</span></div>
+            <div class="r"><span class="d">Mon 28 Sep</span><span>Standard → <b>Close-grip</b><div class="why">All sets at 10 for 2 sessions</div></span><span class="pill-tag ok">Applied</span></div>
+          </div>
+        </section>
+      </div>
+      <div class="wo-col">
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Progression rule</h2><button class="card-action" aria-label="More"><i data-icon="more"></i></button></div>
+          <div class="rule-grid">
+            <span class="muted">Target</span><div style="display:flex;gap:var(--space-s);align-items:center"><div class="stepper"><button><i data-icon="minus"></i></button><span class="val">3<small>sets</small></span><button><i data-icon="plus"></i></button></div>×<div class="dropdown">6–10 reps<i data-icon="chevronDown"></i></div></div>
+            <span class="muted">When I hit the top</span><div class="seg"><button>Add reps</button><button>Add a set</button><button class="on">Next level</button><button>Add weight</button></div>
+            <span class="muted">Judge after</span><div class="dropdown" style="width:220px">2 sessions at the top<i data-icon="chevronDown"></i></div>
+            <span class="muted">If I miss</span><div class="secondary">Hold once, then go back one level</div>
+            <span class="muted">Apply</span><div class="seg"><button class="on">Propose</button><button>Automatic</button></div>
+            <span class="muted" style="align-self:start;padding-top:4px">Levels</span>
+            <div class="ladder"><span class="done">Knee</span><span class="done">Standard</span><span class="done">Close-grip</span><span class="on">Diamond</span><span>Diamond, 3 s pause</span><span>Archer</span><span>One-arm (assisted)</span><button class="chip" style="height:28px"><i data-icon="plus" style="width:14px;height:14px"></i>Level</button></div>
+          </div>
+        </section>
+        <section class="card">
+          <div class="card-head"><h2 class="card-title">Records</h2></div>
+          <div class="stats">
+            <div class="stat"><div class="k">Best set (Diamond)</div><div class="v">10</div></div>
+            <div class="stat"><div class="k">Most reps / session</div><div class="v">30</div></div>
+            <div class="stat"><div class="k">Sessions logged</div><div class="v">47</div></div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="state-label">D · Two states in one frame: rest day (left) and first use with no plan yet (right)</div>
+<div class="frame" data-page="workouts" data-title="Workouts" data-modules="home,youtube,twitch,workouts,calendar,diary,groceries">
+  <div class="main">
+    <div class="wo-layout">
+      <div class="wo-col">
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">Today</h2></div>
+          <div class="empty" style="margin:auto">
+            <div class="art"><i data-icon="workouts"></i></div>
+            <h3>Rest day</h3>
+            <p>Next session is Monday 16 Nov: Upper body, 4 exercises. Want to train anyway?</p>
+            <button class="btn secondary">Start a session today</button>
+          </div>
+        </section>
+      </div>
+      <div class="wo-col">
+        <section class="card" style="flex:1">
+          <div class="card-head"><h2 class="card-title">No plan yet</h2></div>
+          <div class="empty" style="padding-top:20px">
+            <div class="art"><i data-icon="plus"></i></div>
+            <h3>Add your first exercise</h3>
+            <p>Give it a rep range and a list of levels. The app suggests the next step when you're ready; you decide.</p>
+            <button class="btn">Add exercise</button>
+            <button class="btn ghost small">Pick training days</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="../shell.js"></script>
+<script src="../mock.js"></script>
+<script src="../juice.js"></script>
+<script>
+  const SESSION = [
+    { name: 'Pull-ups', level: 'Negatives', target: '3 × 5–8', sets: [6, 5, 5], done: true },
+    { name: 'Push-ups', level: 'Diamond', target: '3 × 6–10', sets: [10, 10, null], note: 'Last time: 10, 10, 9' },
+    { name: 'Ring rows', level: 'Feet elevated', target: '3 × 8–12', sets: [null, null, null], note: 'Last time: 12, 11, 10' },
+    { name: 'Goblet squat', level: '', target: '3 × 8–12', unit: '10 kg dumbbell', sets: [null, null, null], note: 'Tempo 3-1-1' }
+  ];
+  const exHtml = (list, active) => list.map((w, idx) => {
+    const firstOpen = w.sets.findIndex(s => s === null);
+    const isActive = idx === active;
+    const pills = w.sets.map((s, i) => s !== null ? `<span class="set${s === 'x' ? ' missed' : ' done'}">${s === 'x' ? '7' : s}</span>`
+      : `<span class="set${i === firstOpen && isActive ? ' next' : ''}">${i === firstOpen && isActive ? '+' : '–'}</span>`).join('');
+    const stepper = isActive ? `<div class="logbar"><span class="muted">Set ${firstOpen + 1}</span><div class="stepper"><button aria-label="Fewer"><i data-icon="minus"></i></button><span class="val">10<small>reps</small></span><button aria-label="More"><i data-icon="plus"></i></button></div>
+      <button class="btn small" style="--btn-bg:var(--accent-workouts);--btn-fg:var(--text-onAccent)">Log set</button><span class="muted" style="margin-left:auto">Rest 1:30</span></div>` : '';
+    return `<div class="ex${w.done || firstOpen === -1 ? ' complete' : ''}${isActive ? ' active' : ''}"><div class="top"><span class="name">${w.name}</span>${w.level ? `<span class="lvl">${w.level}</span>` : ''}<span class="tgt">${w.target}${w.unit ? ' · ' + w.unit : ''}</span></div>
+      <div class="row"><div class="sets">${pills}</div>${w.note ? `<span class="note" style="margin-left:auto">${w.note}</span>` : ''}</div>${stepper}</div>`;
+  }).join('');
+  document.getElementById('sessionA').innerHTML = exHtml(SESSION, 1);
+  document.getElementById('sessionB').innerHTML = exHtml([
+    { ...SESSION[0] }, { ...SESSION[1], sets: [10, 10, 10] }, { ...SESSION[2], sets: [12, 11, 'x'], note: 'Missed set 3 (7 of 8)' }, { ...SESSION[3], sets: [12, 12, 12], note: 'Moved to 18 kg' }
+  ], -1);
+
+  const weekHtml = (doneToday) => [['Mon', 9, 'Upper', 'g'], ['Tue', 10, 'Lower', 'g'], ['Wed', 11, 'Rest'], ['Thu', 12, 'Upper', 'r'], ['Fri', 13, 'Lower', 'g'], ['Sat', 14, 'Upper', doneToday ? 'g' : 'today'], ['Sun', 15, 'Rest']]
+    .map(([wd, n, t, st]) => `<div class="d${t === 'Rest' ? ' rest' : ''}${st === 'today' ? ' today' : ''}"><span class="wd">${wd}</span><span class="n">${n}</span><span class="t">${st === 'today' ? 'Today' : t}</span>${st === 'g' ? '<i class="dot" style="background:var(--dot-green)"></i>' : st === 'r' ? '<i class="dot" style="background:var(--dot-red)"></i>' : ''}</div>`).join('');
+  document.getElementById('weekA').innerHTML = weekHtml(false);
+  document.getElementById('weekB').innerHTML = weekHtml(true);
+
+  const spark = pts => { const max = Math.max(...pts), min = Math.min(...pts); const xs = pts.map((p, i) => [i * (116 / (pts.length - 1)) + 2, 28 - (p - min) / ((max - min) || 1) * 24]);
+    return `<svg class="spark" viewBox="0 0 120 32"><path d="M${xs.map(p => p.map(n => n.toFixed(1)).join(' ')).join('L')}"/><circle cx="${xs.at(-1)[0]}" cy="${xs.at(-1)[1]}" r="2.5"/></svg>`; };
+  const PROG = [
+    ['Push-ups', 'Diamond · best set', [8, 8, 9, 9, 6, 7, 9, 10], '10', '+1 this week', true],
+    ['Pull-ups', 'Negatives · best set', [3, 4, 4, 5, 5, 5, 6, 6], '6', '', false],
+    ['Ring rows', 'Feet elevated · best set', [9, 10, 10, 11, 11, 12, 12, 12], '12', '', false],
+    ['Goblet squat', 'best set × kg', [8, 9, 10, 10, 11, 12, 12, 12], '12', '', false]
+  ];
+  const progHtml = () => PROG.map(([n, s, pts, v, d, pr]) => `<div class="prog-row"><div><b>${n}${pr ? ` <span class="pr">${icon('pr')}PR</span>` : ''}</b><span>${s}</span></div>${spark(pts)}<div class="val">${v}${d ? `<small>${d}</small>` : ''}</div></div>`).join('');
+  document.getElementById('progA').innerHTML = progHtml();
+  document.getElementById('progB').innerHTML = progHtml();
+
+  // Best-set chart, 16 sessions; level change at session 7 resets reps
+  (function () {
+    const pts = [7, 8, 8, 9, 9, 10, 6, 7, 7, 8, 8, 9, 9, 9, 10, 10];
+    const W = 560, H = 210, L = 30, B = 24, T = 8, R = 8;
+    const x = i => L + i * (W - L - R) / (pts.length - 1), y = v => T + (12 - v) * (H - T - B) / 8;
+    let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><g class="grid">`;
+    [4, 6, 8, 10, 12].forEach(v => s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`);
+    s += `</g><g class="axis">`;
+    [4, 6, 8, 10, 12].forEach(v => s += `<text x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${v}</text>`);
+    [['21 Sep', 0], ['26 Oct', 6], ['14 Nov', 15]].forEach(([t, i]) => s += `<text x="${x(i)}" y="${H - 4}" text-anchor="${i === 0 ? 'start' : i === 15 ? 'end' : 'middle'}">${t}</text>`);
+    s += `</g><line class="step" x1="${x(6)}" x2="${x(6)}" y1="${T}" y2="${H - B}"/><text class="step-l" x="${x(6) + 6}" y="${T + 12}">Diamond</text>`;
+    s += `<path class="ln" d="M${pts.slice(0, 6).map((p, i) => `${x(i)} ${y(p)}`).join('L')}"/><path class="ln" d="M${pts.slice(6).map((p, i) => `${x(i + 6)} ${y(p)}`).join('L')}"/>`;
+    pts.forEach((p, i) => s += `<circle class="pt" cx="${x(i)}" cy="${y(p)}" r="${i === pts.length - 1 ? 4 : 2.5}"/>`);
+    document.getElementById('chartC').innerHTML = s + '</svg>';
+  })();
+  document.querySelectorAll('i[data-icon]').forEach(el => { el.outerHTML = icon(el.dataset.icon, el.className); });
+</script>
+</body>
+</html>

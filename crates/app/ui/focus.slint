@@ -1,0 +1,372 @@
+// The home page's Focus Timer card (Figma "Home · busy day" focus timer): a kitchen-timer dial you
+// turn to set the minutes, a Focus / Break switch, shortcuts for the usual lengths, and reset /
+// start / skip. Rust: src/focus_view.rs sets the clock once a second, and only while running with
+// the home page on screen; the dial sweeps between those ticks on its own.
+//
+// Changes from the Figma dial: the shaded wedge is the time set (and what is left while running)
+// instead of four fixed quarters, the pointer follows it, the colors come from the theme (break in
+// the calendar blue), and the switch and dial lock while a phase is under way.
+import { Theme, Tok } from "tokens.slint";
+import { Feel, Squishy } from "common.slint";
+
+export global FocusTimer {
+    // The widget's rule for today (weekdays for now).
+    in property <bool> today;
+    in property <string> mode: "Focus";
+    in property <string> clock: "30:00";
+    // Share of the phase left, 1 → 0.
+    in property <float> left: 1;
+    in property <bool> running;
+    // The phase has started (running or paused): its length and the phase are fixed until it ends.
+    in property <bool> begun;
+    // 0 focus, 1 break.
+    in property <int> phase;
+    // "14:35" while running.
+    in property <string> ends-at;
+    in property <int> work-min: 30;
+    in property <int> break-min: 5;
+    // Shortcuts for the shown phase: 20 / 30 / 45 or 5 / 10 / 15.
+    in property <[int]> presets: [20, 30, 45];
+    // Days in a row with a finished work session.
+    in property <int> streak;
+    callback start-pause();
+    callback reset();
+    callback skip();
+    // Length of the shown phase, 1 to 60 minutes.
+    callback set-minutes(int);
+    callback set-phase(int);
+    // The home page appeared or went away (the clock only ticks while it is on screen).
+    callback shown(bool);
+}
+
+global Look {
+    // Translucent, so the ticks and numbers stay readable on it in every theme.
+    out property <color> wedge: (FocusTimer.phase == 0 ? Theme.c.accent-home-fill : Theme.c.accent-calendar).transparentize(58%);
+    out property <color> ink: FocusTimer.phase == 0 ? Theme.c.accent-home-text : Theme.c.accent-calendar;
+    out property <color> fill: FocusTimer.phase == 0 ? Theme.c.accent-home-fill : Theme.c.accent-calendar;
+    out property <int> phase-min: min(60, FocusTimer.phase == 0 ? FocusTimer.work-min : FocusTimer.break-min);
+}
+
+component Dial inherits Rectangle {
+    // Geometry in a 196 px box: face, tick ring, numbers, then the collar and the clock in the middle.
+    property <length> c: 98px;
+    property <bool> dragging;
+    property <int> preview;
+    // Set by dragging, or the time left while a phase is under way. Drives the wedge and the pointer.
+    property <angle> angle: root.dragging ? root.preview * 6deg : FocusTimer.begun ? FocusTimer.left * Look.phase-min * 6deg : Look.phase-min * 6deg;
+    animate angle {
+        duration: root.dragging ? 90ms : FocusTimer.running ? 1000ms : 520ms;
+        easing: FocusTimer.running ? linear : Feel.release;
+    }
+    // Minutes under the pointer, for the ticks and numbers it lights up.
+    property <float> at: root.angle / 6deg;
+    property <bool> bumped;
+    width: 196px;
+    height: 196px;
+
+    function drag-to(x: length, y: length) {
+        if (x - root.c) * (x - root.c) + (y - root.c) * (y - root.c) < 26px * 26px { return; }
+        let a = atan2((x - root.c) / 1px, (root.c - y) / 1px);
+        let m = round((a < 0deg ? a + 360deg : a) / 6deg);
+        // No jump across the top: turning past 60 or back past 1 holds at the end.
+        let held = root.preview >= 45 && m <= 15 ? 60 : root.preview <= 15 && m >= 45 ? 1 : m;
+        root.preview = clamp(held, 1, 60);
+    }
+
+    // A small detent each minute while turning.
+    changed preview => {
+        if root.dragging {
+            root.bumped = true;
+            bump.running = false;
+            bump.running = true;
+        }
+    }
+    bump := Timer {
+        interval: 70ms;
+        running: false;
+        triggered => {
+            root.bumped = false;
+            self.running = false;
+        }
+    }
+
+    // Face
+    Rectangle {
+        border-radius: self.width / 2;
+        background: Theme.c.bg-inset;
+        border-width: 1px;
+        border-color: Theme.c.border-card;
+    }
+    // The wedge: time set, or left. A full hour is a disc.
+    if root.angle >= 359.5deg: Rectangle {
+        width: 186px;
+        height: 186px;
+        border-radius: self.width / 2;
+        background: Look.wedge;
+    }
+    if root.angle > 0.5deg && root.angle < 359.5deg: Path {
+        width: 196px;
+        height: 196px;
+        viewbox-width: 196;
+        viewbox-height: 196;
+        fill: Look.wedge;
+        MoveTo { x: 98; y: 98; }
+        LineTo { x: 98; y: 5; }
+        ArcTo {
+            x: 98 + 93 * sin(root.angle);
+            y: 98 - 93 * cos(root.angle);
+            radius-x: 93;
+            radius-y: 93;
+            large-arc: root.angle > 180deg;
+            sweep: true;
+        }
+        Close { }
+    }
+    // Ticks: one a minute, longer every five. Lit inside the wedge.
+    for i in 60: Rectangle {
+        property <bool> five: mod(i, 5) == 0;
+        property <length> r: self.five ? 86px : 88px;
+        width: self.five ? 2px : 1px;
+        height: self.five ? 9px : 5px;
+        x: root.c + self.r * sin(i * 6deg) - self.width / 2;
+        y: root.c - self.r * cos(i * 6deg) - self.height / 2;
+        transform-rotation: i * 6deg;
+        border-radius: 1px;
+        background: i < root.at - 0.01 ? Theme.c.text-section : Theme.c.text-muted;
+    }
+    // Numbers every five minutes; the one the pointer reaches pops.
+    for i in 12: Text {
+        property <bool> near: abs(root.at - i * 5) < 1.5 && i > 0;
+        x: root.c + 72px * sin(i * 30deg) - self.width / 2;
+        y: root.c - 72px * cos(i * 30deg) - self.height / 2;
+        width: 22px;
+        height: 16px;
+        text: i * 5;
+        font-size: Tok.font-small-size;
+        font-weight: self.near ? 700 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        color: i * 5 < root.at - 0.01 || self.near ? Theme.c.text-section : Theme.c.text-tertiary;
+        transform-scale: self.near ? 1.25 : 1;
+        animate transform-scale { duration: 220ms; easing: Feel.release; }
+    }
+    // Collar: presses in while held, like a knob under a thumb.
+    Rectangle {
+        property <float> press: ta.pressed ? 0.96 : 1;
+        animate press { duration: ta.pressed ? Feel.press-time : Feel.release-time; easing: ta.pressed ? ease-out : Feel.release; }
+        width: 124px;
+        height: 124px;
+        border-radius: self.width / 2;
+        background: Theme.c.bg-card;
+        drop-shadow-blur: ta.pressed ? 4px : 10px;
+        drop-shadow-offset-y: ta.pressed ? 1px : 3px;
+        drop-shadow-color: Theme.c.shadow-card.color;
+        transform-scale: self.press;
+        animate drop-shadow-blur, drop-shadow-offset-y { duration: 160ms; easing: ease-out; }
+        Rectangle {
+            width: 88px;
+            height: 88px;
+            border-radius: self.width / 2;
+            background: Theme.c.bg-inset;
+            VerticalLayout {
+                alignment: center;
+                spacing: 0;
+                Text {
+                    text: root.dragging ? (root.preview < 10 ? "0\{root.preview}:00" : "\{root.preview}:00") : FocusTimer.clock;
+                    font-family: "Consolas";
+                    font-size: 22px;
+                    font-weight: 600;
+                    color: Theme.c.text-section;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: FocusTimer.running || !FocusTimer.begun ? FocusTimer.mode : "Paused";
+                    font-size: Tok.font-small-size;
+                    color: Look.ink;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+        // Pointer on the collar, pointing out at the time.
+        Rectangle {
+            property <length> r: 51px;
+            width: 5px;
+            height: 14px;
+            x: parent.width / 2 + self.r * sin(root.angle) - self.width / 2;
+            y: parent.height / 2 - self.r * cos(root.angle) - self.height / 2;
+            transform-rotation: root.angle;
+            transform-scale: root.bumped ? 1.3 : 1;
+            animate transform-scale { duration: 70ms; easing: ease-out; }
+            border-radius: 2.5px;
+            background: Look.fill;
+        }
+    }
+    ta := TouchArea {
+        enabled: !FocusTimer.begun;
+        mouse-cursor: self.enabled ? (self.pressed ? MouseCursor.grabbing : MouseCursor.grab) : MouseCursor.default;
+        changed pressed => {
+            if self.pressed {
+                root.preview = Look.phase-min;
+                root.dragging = true;
+                root.drag-to(self.pressed-x, self.pressed-y);
+            } else if root.dragging {
+                FocusTimer.set-minutes(root.preview);
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if self.pressed { root.drag-to(self.mouse-x, self.mouse-y); }
+        }
+        scroll-event(e) => {
+            if FocusTimer.begun || e.delta-y == 0 { return reject; }
+            FocusTimer.set-minutes(clamp(Look.phase-min + (e.delta-y > 0 ? 1 : -1), 1, 60));
+            accept
+        }
+    }
+}
+
+// Focus / Break, with a thumb that slides across.
+component PhaseSwitch inherits Rectangle {
+    property <length> half: (self.width - 6px) / 2;
+    width: 150px;
+    height: 34px;
+    border-radius: Tok.radius-button;
+    background: Theme.c.bg-inset;
+    opacity: FocusTimer.begun ? 0.55 : 1;
+    animate opacity { duration: 200ms; }
+    Rectangle {
+        x: 3px + FocusTimer.phase * root.half;
+        animate x { duration: Feel.release-time; easing: Feel.release; }
+        y: 3px;
+        width: root.half;
+        height: parent.height - 6px;
+        border-radius: Tok.radius-button - 2px;
+        background: Theme.c.bg-card;
+        drop-shadow-blur: 4px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: Theme.c.shadow-card.color;
+    }
+    for name[i] in ["Focus", "Break"]: Squishy {
+        x: 3px + i * root.half;
+        y: 3px;
+        width: root.half;
+        height: parent.height - 6px;
+        depth: 0.92;
+        enabled: !FocusTimer.begun;
+        Text {
+            text: name;
+            font-size: Tok.font-body-size;
+            font-weight: FocusTimer.phase == i ? 600 : 400;
+            color: FocusTimer.phase == i ? Theme.c.text-section : Theme.c.text-tertiary;
+        }
+        clicked => { FocusTimer.set-phase(i); }
+    }
+}
+
+component Preset inherits Squishy {
+    in property <int> minutes;
+    property <bool> on: Look.phase-min == root.minutes;
+    width: 58px;
+    height: 28px;
+    depth: 0.88;
+    enabled: !FocusTimer.begun;
+    border-radius: 14px;
+    border-width: root.on ? 0 : 1px;
+    border-color: Theme.c.border-card;
+    background: root.on ? Look.wedge : self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    Text {
+        text: "\{root.minutes} min";
+        font-size: Tok.font-small-size;
+        font-weight: root.on ? 600 : 400;
+        color: root.on ? Theme.c.text-section : FocusTimer.begun ? Theme.c.text-muted : Theme.c.text-body;
+    }
+    clicked => { FocusTimer.set-minutes(root.minutes); }
+}
+
+// Raised round-cornered key (reset, skip).
+component KeyButton inherits Squishy {
+    in property <image> icon;
+    width: 36px;
+    height: 36px;
+    depth: 0.86;
+    border-radius: Tok.radius-button;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    background: self.has-hover ? Theme.c.bg-hover : Theme.c.bg-card;
+    Image { source: root.icon; width: 18px; height: 18px; colorize: Theme.c.text-section; }
+}
+
+export component FocusWidget inherits Rectangle {
+    background: Theme.c.bg-card;
+    border-width: 1px;
+    border-color: Theme.c.border-card;
+    border-radius: Tok.radius-card;
+    drop-shadow-offset-x: Theme.c.shadow-card.x;
+    drop-shadow-offset-y: Theme.c.shadow-card.y;
+    drop-shadow-blur: Theme.c.shadow-card.blur;
+    drop-shadow-color: Theme.c.shadow-card.color;
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 18px;
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 12px;
+        alignment: center;
+        HorizontalLayout { alignment: center; Dial { } }
+        HorizontalLayout { alignment: center; PhaseSwitch { } }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 6px;
+            for p in FocusTimer.presets: Preset { minutes: p; }
+        }
+        HorizontalLayout {
+            alignment: center;
+            spacing: 10px;
+            KeyButton {
+                icon: @image-url("icons/refresh.svg");
+                clicked => { FocusTimer.reset(); }
+            }
+            Squishy {
+                width: 100px;
+                height: 36px;
+                depth: 0.92;
+                border-radius: Tok.radius-button;
+                background: self.pressed ? Look.fill.darker(14%) : self.has-hover ? Look.fill.darker(6%) : Look.fill;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            source: FocusTimer.running ? @image-url("icons/pause.svg") : @image-url("icons/play.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: Theme.c.text-primary;
+                        }
+                    }
+                    Text {
+                        text: FocusTimer.running ? "Pause" : FocusTimer.begun ? "Resume" : "Start";
+                        font-weight: 600;
+                        color: Theme.c.text-primary;
+                        vertical-alignment: center;
+                    }
+                }
+                clicked => { FocusTimer.start-pause(); }
+            }
+            KeyButton {
+                icon: @image-url("icons/skip.svg");
+                clicked => { FocusTimer.skip(); }
+            }
+        }
+        Text {
+            text: FocusTimer.running ? "Ends at \{FocusTimer.ends-at}"
+                : FocusTimer.begun ? "Paused · \{FocusTimer.clock} left"
+                : FocusTimer.streak > 0 ? "\{FocusTimer.streak}-day streak · turn the dial to set"
+                : "Turn the dial to set minutes";
+            font-size: Tok.font-small-size;
+            color: Theme.c.text-tertiary;
+            horizontal-alignment: center;
+            overflow: elide;
+        }
+    }
+}
