@@ -1,8 +1,8 @@
 //! The module's calendar marks (core `marks` extension point): each open task on its due date.
 
-use minimal_feed_core::marks::{parse_day, DayMark, MarkKind, MarkSource};
-use minimal_feed_core::time::Date;
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::marks::{parse_day, DayMark, MarkKind, MarkSource};
+use daily_wisp_core::time::Date;
+use daily_wisp_core::{Result, Store};
 
 use crate::{row_to_task, Category, Task, COLUMNS};
 
@@ -43,7 +43,7 @@ impl MarkSource for Marks {
 mod tests {
     use super::*;
     use crate::{add, enable, set_done, NewTask};
-    use minimal_feed_core::time::Month;
+    use daily_wisp_core::time::Month;
 
     #[test]
     fn open_tasks_on_their_due_date() {

@@ -9,8 +9,8 @@
 //! Each logged set keeps a copy of the tempo and difficulty that applied when it was done, so editing
 //! the exercise later never rewrites history (handover 19.3).
 
-use minimal_feed_core::rusqlite::{params, OptionalExtension, Row};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::{params, OptionalExtension, Row};
+use daily_wisp_core::{Result, Store};
 
 pub mod marks;
 pub mod progression;
@@ -276,7 +276,7 @@ const EXERCISE_COLUMNS: &str = "id, name, sets, rep_min, rep_max, tempo, difficu
     step_kind, step_sessions, weight_step, levels";
 const SET_COLUMNS: &str = "id, exercise_id, day, set_no, reps, tempo, difficulty_kind, difficulty, logged_at";
 
-fn row_to_exercise(row: &Row) -> minimal_feed_core::rusqlite::Result<Exercise> {
+fn row_to_exercise(row: &Row) -> daily_wisp_core::rusqlite::Result<Exercise> {
     let kind: String = row.get(6)?;
     Ok(Exercise {
         id: row.get(0)?,
@@ -297,7 +297,7 @@ fn row_to_exercise(row: &Row) -> minimal_feed_core::rusqlite::Result<Exercise> {
     })
 }
 
-fn row_to_set(row: &Row) -> minimal_feed_core::rusqlite::Result<LoggedSet> {
+fn row_to_set(row: &Row) -> daily_wisp_core::rusqlite::Result<LoggedSet> {
     let kind: String = row.get(6)?;
     Ok(LoggedSet {
         id: row.get(0)?,

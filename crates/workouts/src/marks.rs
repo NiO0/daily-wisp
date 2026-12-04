@@ -4,10 +4,10 @@
 //! "Planned" uses today's plan for every day, since the plan's history is not kept. Days before the
 //! first set ever logged are never "missed", so a new plan does not paint the past red.
 
-use minimal_feed_core::marks::{DayMark, MarkKind, MarkSource};
-use minimal_feed_core::rusqlite::OptionalExtension;
-use minimal_feed_core::time::{Date, Duration};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::marks::{DayMark, MarkKind, MarkSource};
+use daily_wisp_core::rusqlite::OptionalExtension;
+use daily_wisp_core::time::{Date, Duration};
+use daily_wisp_core::{Result, Store};
 
 use crate::{list_exercises, on_day};
 
@@ -62,7 +62,7 @@ impl MarkSource for Marks {
 mod tests {
     use super::*;
     use crate::{add_exercise, enable, log_set, DifficultyKind, ExerciseInput, Rule};
-    use minimal_feed_core::time::Month;
+    use daily_wisp_core::time::Month;
 
     fn d(day: u8) -> Date {
         Date::from_calendar_date(2026, Month::November, day).unwrap()

@@ -11,12 +11,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use minimal_feed_core::data;
-use minimal_feed_core::week::Week;
-use minimal_feed_core::schedule::{self, Rule};
-use minimal_feed_core::Store;
-use minimal_feed_diary as diary;
-use minimal_feed_groceries as groceries;
+use daily_wisp_core::data;
+use daily_wisp_core::week::Week;
+use daily_wisp_core::schedule::{self, Rule};
+use daily_wisp_core::Store;
+use daily_wisp_diary as diary;
+use daily_wisp_groceries as groceries;
 use slint::platform::WindowEvent;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use time::Date;
@@ -220,9 +220,12 @@ impl ModuleSwitches {
         g.set_calendar(shown(5));
         g.set_diary(shown(6));
         g.set_music(shown(7));
+        // The media edition shares the database with the full app, so it shows only its own switches.
+        let media = g.get_media_only();
         let rows: Vec<ModuleRow> = MODULES
             .iter()
             .enumerate()
+            .filter(|(i, _)| !media || matches!(*i, 0 | 1 | 7))
             .map(|(i, (_, name, sub))| {
                 let on = self.on(i);
                 let note = match (on, self.loaded[i]) {
@@ -431,7 +434,7 @@ pub fn install_data(ui: &MainWindow, store: Rc<Store>, today: &Rc<crate::day::To
     g.on_export({
         let ui = ui.as_weak();
         move || {
-            let name = format!("minimal-feed-{}.zip", crate::local_today());
+            let name = format!("daily-wisp-{}.zip", crate::local_today());
             let ui = ui.clone();
             // The dialog blocks its thread until closed; the export runs back on the UI thread (the store is not Send).
             std::thread::spawn(move || {

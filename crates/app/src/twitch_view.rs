@@ -1,7 +1,8 @@
 //! Drives the Twitch page (ui/twitch.slint) over the core's Helix client (handover 4.2).
 //!
-//! Login: the user saves their own app's Client ID once (setting `twitch_client_id`), then the Device Code
-//! Grant runs on a thread: it shows the code, polls until the user presses Authorize on twitch.tv/activate,
+//! Login: the app's own Client ID ships in the binary (`BUNDLED_CLIENT_ID`), so users only connect their
+//! account; a Client ID saved in the setting `twitch_client_id` overrides it. The Device Code Grant runs on
+//! a thread: it shows the code, polls until the user presses Authorize on twitch.tv/activate,
 //! and the tokens go to the OS credential store (src/secret.rs), never the database.
 //!
 //! Sync: one background pass at a time, on start, every 2 minutes and on Refresh. A pass refreshes the
@@ -17,11 +18,11 @@ use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use minimal_feed_core::twitch::{
+use daily_wisp_core::twitch::{
     self, Account, ApiError, ChannelResult, DeviceCode, Helix, LiveStream, TokenPoll, Tokens,
 };
-use minimal_feed_core::ytdlp::{self, TwitchVod};
-use minimal_feed_core::{Channel, FeedCursor, FeedFilter, Platform, PollConfig, Store, StoredItem};
+use daily_wisp_core::ytdlp::{self, TwitchVod};
+use daily_wisp_core::{Channel, FeedCursor, FeedFilter, Platform, PollConfig, Store, StoredItem};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::deck_view::unix_now;
@@ -31,9 +32,9 @@ use crate::{secret, ChannelResultData, FeedCardData, MainWindow, TwFeed, TwRow};
 
 const CLIENT_ID_KEY: &str = "twitch_client_id";
 /// The app's own Client ID (dev.twitch.tv, Client Type Public: no secret, so it may ship in the binary).
-/// While set, users only log in; empty asks each user to register the app and paste theirs. A pasted
-/// Client ID (Settings) takes precedence.
-const BUNDLED_CLIENT_ID: &str = "";
+/// While set, users only log in and Settings hides the Client ID field; empty asks each user to register
+/// the app and paste theirs. A saved Client ID takes precedence. Registered by the developer, 4 Dec 2026.
+const BUNDLED_CLIENT_ID: &str = "8xv45fbnsbsv70ei5nv54k74r2ezch";
 const FOLLOWS_SYNCED_KEY: &str = "twitch_follows_synced";
 /// Credential name for the tokens.
 const SECRET: &str = "twitch";
@@ -202,6 +203,7 @@ pub fn install(
     let saved = store.setting(CLIENT_ID_KEY).ok().flatten().filter(|c| !c.is_empty());
     let client_id = saved.clone().or_else(|| (!BUNDLED_CLIENT_ID.is_empty()).then(|| BUNDLED_CLIENT_ID.to_string()));
     g.set_client_id(saved.unwrap_or_default().into());
+    g.set_bundled_client_id(!BUNDLED_CLIENT_ID.is_empty());
     let session = secret::load(&store, SECRET).as_deref().and_then(Session::decode);
     let demo = db_path.is_none();
     let view = Rc::new(RefCell::new(TwitchView {
@@ -511,7 +513,7 @@ impl Sync {
     }
 
     /// Due channels; on Refresh also those not checked within `MANUAL_STALE`.
-    fn due(&self, now: i64, manual: bool) -> minimal_feed_core::Result<Vec<String>> {
+    fn due(&self, now: i64, manual: bool) -> daily_wisp_core::Result<Vec<String>> {
         let mut due = self.store.due_channels(Platform::Twitch, now, u32::MAX)?;
         if manual {
             for c in self.store.list_channels(Platform::Twitch)? {
@@ -681,6 +683,15 @@ impl TwitchView {
                 LoginMsg::Expired => {
                     self.code = None;
                     self.code_expired = true;
+                }
+                LoginMsg::BadClientId if !BUNDLED_CLIENT_ID.is_empty() && self.client_id.as_deref() != Some(BUNDLED_CLIENT_ID) => {
+                    // A saved Client ID that Twitch rejects gives way to the app's own.
+                    let _ = self.store.set_setting(CLIENT_ID_KEY, "");
+                    self.client_id = Some(BUNDLED_CLIENT_ID.to_string());
+                    if let Some(ui) = self.ui.upgrade() {
+                        ui.global::<TwFeed>().set_client_id(SharedString::new());
+                    }
+                    self.error = "Twitch didn’t accept the saved Client ID, so the app’s own is used now. Press Connect again.".into();
                 }
                 LoginMsg::BadClientId => {
                     // The setting and the field keep the value, so it can be corrected rather than retyped.

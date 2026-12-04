@@ -12,8 +12,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use minimal_feed_core::Store;
-use minimal_feed_tasks::{self as tasks, Category, NewTask, Task};
+use daily_wisp_core::Store;
+use daily_wisp_tasks::{self as tasks, Category, NewTask, Task};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::day::Today;
@@ -163,7 +163,7 @@ pub struct DeckView {
     last_tick: Instant,
 }
 
-pub fn install(ui: &MainWindow, store: Rc<Store>, today: &Rc<Today>) -> Result<Rc<RefCell<DeckView>>, minimal_feed_core::Error> {
+pub fn install(ui: &MainWindow, store: Rc<Store>, today: &Rc<Today>) -> Result<Rc<RefCell<DeckView>>, daily_wisp_core::Error> {
     let open = tasks::list_open(&store)?;
     let content = Rc::new(VecModel::<CardData>::default());
     let motion = Rc::new(VecModel::<CardMotion>::default());

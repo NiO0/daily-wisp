@@ -11,8 +11,8 @@
 //! Every change is an event in `workouts_events` with its reason and the target before and after:
 //! applied or eased (undoable while no set has been logged since), held, or edited by hand.
 
-use minimal_feed_core::rusqlite::{params, OptionalExtension, Row};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::{params, OptionalExtension, Row};
+use daily_wisp_core::{Result, Store};
 
 use crate::{difficulty_label, get_exercise, DifficultyKind, Exercise, MAX_REPS, MAX_SETS};
 
@@ -254,7 +254,7 @@ const EVENT_COLUMNS: &str = "id, exercise_id, at, day, kind, reason,
     b_sets, b_rep_min, b_rep_max, b_kind, b_difficulty, b_levels,
     a_sets, a_rep_min, a_rep_max, a_kind, a_difficulty, a_levels, undone_at";
 
-fn target_at(row: &Row, i: usize) -> minimal_feed_core::rusqlite::Result<Target> {
+fn target_at(row: &Row, i: usize) -> daily_wisp_core::rusqlite::Result<Target> {
     let kind: String = row.get(i + 3)?;
     let levels: String = row.get(i + 5)?;
     Ok(Target {
@@ -267,7 +267,7 @@ fn target_at(row: &Row, i: usize) -> minimal_feed_core::rusqlite::Result<Target>
     })
 }
 
-fn row_to_event(row: &Row) -> minimal_feed_core::rusqlite::Result<Event> {
+fn row_to_event(row: &Row) -> daily_wisp_core::rusqlite::Result<Event> {
     let kind: String = row.get(4)?;
     Ok(Event {
         id: row.get(0)?,

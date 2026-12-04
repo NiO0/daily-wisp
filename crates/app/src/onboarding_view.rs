@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use minimal_feed_core::{data, Store};
+use daily_wisp_core::{data, Store};
 use slint::ComponentHandle;
 
 use crate::settings_view::ModuleSwitches;
@@ -82,13 +82,13 @@ mod tests {
     #[test]
     fn a_fresh_database_opens_the_wizard_once() {
         let mut store = Store::open_in_memory().unwrap();
-        minimal_feed_tasks::enable(&mut store).unwrap();
-        minimal_feed_workouts::enable(&mut store).unwrap();
-        minimal_feed_groceries::enable(&mut store).unwrap();
-        minimal_feed_focus::enable(&mut store).unwrap();
-        minimal_feed_calendar::enable(&mut store).unwrap();
-        minimal_feed_diary::enable(&mut store).unwrap();
-        minimal_feed_music::enable(&mut store).unwrap();
+        daily_wisp_tasks::enable(&mut store).unwrap();
+        daily_wisp_workouts::enable(&mut store).unwrap();
+        daily_wisp_groceries::enable(&mut store).unwrap();
+        daily_wisp_focus::enable(&mut store).unwrap();
+        daily_wisp_calendar::enable(&mut store).unwrap();
+        daily_wisp_diary::enable(&mut store).unwrap();
+        daily_wisp_music::enable(&mut store).unwrap();
         // The modules' migrations store no rows.
         assert!(first_run(&store));
         store.set_setting(DONE, "1").unwrap();

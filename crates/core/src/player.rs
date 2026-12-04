@@ -174,7 +174,7 @@ pub enum MpvEvent {
 pub(crate) fn quiet_session_arg() -> Option<String> {
     static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
     let path = PATH.get_or_init(|| {
-        let p = std::env::temp_dir().join("minimal-feed-mpv.conf");
+        let p = std::env::temp_dir().join("daily-wisp-mpv.conf");
         std::fs::write(&p, "media-controls=no\n").ok().map(|_| p)
     });
     path.as_ref().map(|p| format!("--include={}", p.display()))
@@ -300,7 +300,7 @@ fn connect(ipc: &str) -> io::Result<Conn> {
 
 pub(crate) fn ipc_path() -> String {
     static NEXT: AtomicU32 = AtomicU32::new(0);
-    let name = format!("minimal-feed-mpv-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    let name = format!("daily-wisp-mpv-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     if cfg!(windows) {
         format!(r"\\.\pipe\{name}")
     } else {
@@ -384,7 +384,7 @@ fn chapters_file(s: &crate::youtube_play::Streams) -> Option<PathBuf> {
     if s.chapters.is_empty() || id.is_empty() {
         return None;
     }
-    let dir = std::env::temp_dir().join("minimal-feed-chapters");
+    let dir = std::env::temp_dir().join("daily-wisp-chapters");
     std::fs::create_dir_all(&dir).ok()?;
     let path = dir.join(format!("{id}.ffmeta"));
     std::fs::write(&path, crate::youtube_play::ffmetadata(&s.chapters)).ok()?;

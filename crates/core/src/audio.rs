@@ -60,7 +60,7 @@ pub fn audio_args(ipc: &str, volume: u32) -> Vec<String> {
         "--demuxer-max-back-bytes=16MiB".into(),
         format!("--volume={}", volume.min(100)),
         // Its name in the Windows volume mixer.
-        "--audio-client-name=Minimal Feed music".into(),
+        "--audio-client-name=Daily Wisp music".into(),
     ]
     .into_iter()
     .chain(player::quiet_session_arg())

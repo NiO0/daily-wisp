@@ -4,8 +4,8 @@
 //! compares within one difficulty: 6 archer push-ups are not worse than 10 diamond ones. So a
 //! record is the best set so far **at the same difficulty**, using the copy each set keeps.
 
-use minimal_feed_core::rusqlite::params;
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::params;
+use daily_wisp_core::{Result, Store};
 
 use crate::DifficultyKind;
 

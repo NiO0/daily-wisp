@@ -6,8 +6,8 @@
 //! suggestions and past trips. The grocery day lives in the core settings table under
 //! [`DAY_SETTING`].
 
-use minimal_feed_core::rusqlite::{params, OptionalExtension, Row};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::{params, OptionalExtension, Row};
+use daily_wisp_core::{Result, Store};
 
 pub const MODULE: &str = "groceries";
 
@@ -97,7 +97,7 @@ pub fn parse_entry(text: &str) -> (String, String) {
 
 const COLUMNS: &str = "id, name, qty, aisle, note, added_at, checked_at";
 
-fn row_to_item(row: &Row) -> minimal_feed_core::rusqlite::Result<Item> {
+fn row_to_item(row: &Row) -> daily_wisp_core::rusqlite::Result<Item> {
     Ok(Item {
         id: row.get(0)?,
         name: row.get(1)?,
@@ -272,7 +272,7 @@ impl Staple {
 
 const STAPLE_COLUMNS: &str = "id, name, qty, aisle, interval_days, enabled, last_bought_at";
 
-fn row_to_staple(row: &Row) -> minimal_feed_core::rusqlite::Result<Staple> {
+fn row_to_staple(row: &Row) -> daily_wisp_core::rusqlite::Result<Staple> {
     Ok(Staple {
         id: row.get(0)?,
         name: row.get(1)?,

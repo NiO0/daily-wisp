@@ -13,9 +13,9 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use minimal_feed_core::player::{find_mpv, CacheSize, Mpv, MpvEvent, MpvOptions, Quality};
-use minimal_feed_core::youtube_play::{self, Prefetcher};
-use minimal_feed_core::{Platform, Store};
+use daily_wisp_core::player::{find_mpv, CacheSize, Mpv, MpvEvent, MpvOptions, Quality};
+use daily_wisp_core::youtube_play::{self, Prefetcher};
+use daily_wisp_core::{Platform, Store};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::feed_view::open_url;
@@ -228,7 +228,7 @@ fn saved_quality(store: &Store) -> Option<Quality> {
 /// mpv's cache folder. In the temp folder: mpv removes its cache file itself, and Windows cleans up after
 /// a crash.
 fn cache_dir() -> PathBuf {
-    std::env::temp_dir().join("MinimalFeed-mpv")
+    std::env::temp_dir().join("DailyWisp-mpv")
 }
 
 /// The cache for the next video: above 5 GB free on the cache drive, the whole video is read ahead to

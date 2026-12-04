@@ -10,9 +10,9 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use minimal_feed_core::player::find_mpv;
-use minimal_feed_core::ytdlp::find_ytdlp;
-use minimal_feed_core::Store;
+use daily_wisp_core::player::find_mpv;
+use daily_wisp_core::ytdlp::find_ytdlp;
+use daily_wisp_core::Store;
 use slint::{ComponentHandle, Timer, TimerMode};
 
 use crate::player_view::MPV_PATH_KEY;

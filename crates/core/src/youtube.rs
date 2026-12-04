@@ -336,7 +336,7 @@ Line two</media:description>
         assert_eq!(avatar_from_page(r#"<meta property="og:image" content="/relative.png">"#), None);
     }
 
-    /// Network check, run by hand: `cargo test -p minimal-feed-core avatar_fetch -- --ignored --nocapture`.
+    /// Network check, run by hand: `cargo test -p daily-wisp-core avatar_fetch -- --ignored --nocapture`.
     #[cfg(feature = "http")]
     #[test]
     #[ignore]

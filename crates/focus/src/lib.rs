@@ -7,8 +7,8 @@
 //! starts is a row in `focus_sessions`, marked completed when it runs out (not when skipped or
 //! reset). Owns the `focus_` tables and nothing else.
 
-use minimal_feed_core::rusqlite::params;
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::params;
+use daily_wisp_core::{Result, Store};
 
 pub const MODULE: &str = "focus";
 

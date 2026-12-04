@@ -5,9 +5,9 @@
 //! Times are local wall-clock times (`PrimitiveDateTime`); the app converts. Stored times are "local
 //! minutes": days since the Julian epoch × 1440 + minute of the day, so they compare as integers.
 
-use minimal_feed_core::rusqlite::{params, OptionalExtension};
-use minimal_feed_core::time::{Date, Duration, PrimitiveDateTime, Time};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::{params, OptionalExtension};
+use daily_wisp_core::time::{Date, Duration, PrimitiveDateTime, Time};
+use daily_wisp_core::{Result, Store};
 
 use crate::{occurrences, Event};
 
@@ -148,7 +148,7 @@ pub fn snooze(store: &Store, alert: &Alert, until: PrimitiveDateTime) -> Result<
 mod tests {
     use super::*;
     use crate::{add_event, enable, EventInput, Kind, Repeats};
-    use minimal_feed_core::time::Month;
+    use daily_wisp_core::time::Month;
 
     fn at(day: u8, h: u8, m: u8) -> PrimitiveDateTime {
         let date = Date::from_calendar_date(2026, Month::November, day).unwrap();

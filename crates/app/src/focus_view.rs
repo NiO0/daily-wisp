@@ -8,9 +8,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
 
-use minimal_feed_core::schedule::{self, Rule};
-use minimal_feed_core::Store;
-use minimal_feed_focus::{self as focus, Event, Phase, Timer, BREAK_CHOICES, WORK_CHOICES};
+use daily_wisp_core::schedule::{self, Rule};
+use daily_wisp_core::Store;
+use daily_wisp_focus::{self as focus, Event, Phase, Timer, BREAK_CHOICES, WORK_CHOICES};
 use slint::{ModelRc, VecModel};
 use time::{OffsetDateTime, UtcOffset};
 use slint::{ComponentHandle, TimerMode};
@@ -143,7 +143,7 @@ pub const MODULE_ID: &str = "focus";
 
 /// When the widget shows on Home: by default on the week's working days (Settings, Week).
 pub fn rule(store: &Store) -> Rule {
-    schedule::rule(store, MODULE_ID, Rule::Weekdays(minimal_feed_core::week::Week::load(store).workdays()))
+    schedule::rule(store, MODULE_ID, Rule::Weekdays(daily_wisp_core::week::Week::load(store).workdays()))
 }
 
 pub fn install(ui: &MainWindow, store: Rc<Store>, today: &Rc<Today>, home_visible: bool) {
@@ -238,7 +238,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>, today: &Rc<Today>, home_visibl
 }
 
 /// Three earlier days of finished sessions so the streak shows (demo).
-pub fn seed_demo(store: &Store, today: time::Date) -> Result<(), minimal_feed_core::Error> {
+pub fn seed_demo(store: &Store, today: time::Date) -> Result<(), daily_wisp_core::Error> {
     for ago in 1..=3 {
         let day = (today - time::Duration::days(ago)).to_string();
         let id = focus::start_session(store, Phase::Work, 30, 0, &day)?;

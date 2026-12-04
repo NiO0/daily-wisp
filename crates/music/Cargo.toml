@@ -1,9 +1,9 @@
 [package]
-name = "minimal-feed-music"
+name = "daily-wisp-music"
 version = "0.1.0"
 edition = "2021"
 description = "Music module: YouTube Music search and song radio, internet radio stations, liked songs, saved stations and recently played, in its own music_ tables"
 
 [dependencies]
-minimal-feed-core = { path = "../core", default-features = false }
+daily-wisp-core = { path = "../core", default-features = false }
 serde_json = "1"

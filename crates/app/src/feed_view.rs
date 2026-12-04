@@ -5,21 +5,25 @@
 //! Until the scheduler lands (build step 6), channels are checked on start, on Refresh, and by a
 //! 5-minute timer that only does work when a channel is due.
 //!
-//! The search pill searches YouTube itself through yt-dlp (also on a background thread). Its results
-//! replace the feed in the grid until the query is cleared; they are never stored.
+//! The search pill searches YouTube itself, through yt-dlp (also on a background thread) or, in the media
+//! edition, through RustyPipe (core `yt_search`, on its Tokio runtime). Its results replace the feed in the
+//! grid until the query is cleared. RustyPipe searches come in pages (the first fills the grid, more load on
+//! scroll) and the first page is cached in SQLite (core `search_cache`, stale-while-revalidate).
 
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use minimal_feed_core::http::HttpFetcher;
-use minimal_feed_core::poll::poll_youtube_or;
-use minimal_feed_core::youtube;
-use minimal_feed_core::ytdlp::{self, SearchResult};
-use minimal_feed_core::{Channel, FeedCursor, FeedFilter, Platform, PollConfig, Store, StoredItem};
+use daily_wisp_core::http::HttpFetcher;
+use daily_wisp_core::poll::poll_youtube_or;
+use daily_wisp_core::search_cache::{self, Cursor, Expiry, Freshness};
+use daily_wisp_core::youtube;
+use daily_wisp_core::yt_search::{self, Filters, Page};
+use daily_wisp_core::ytdlp::{self, SearchResult};
+use daily_wisp_core::{Channel, FeedCursor, FeedFilter, Platform, PollConfig, Store, StoredItem};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::deck_view::unix_now;
@@ -49,15 +53,40 @@ const DUE_CHECK: Duration = Duration::from_secs(300);
 /// Entries in the home page's "Latest uploads" list.
 const HOME_COUNT: u32 = 6;
 
-type SearchOutcome = Result<Vec<SearchResult>, String>;
+/// A page of results for search `generation`; `first` is page 1 (the one cached).
+type SearchMsg = (i32, bool, Result<Page, String>);
 /// What was pasted, and the channel (id, name) behind it.
 type AddOutcome = (String, Result<(String, String), String>);
+
+/// Where YouTube searches go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchBackend {
+    /// A yt-dlp process per search, 24 results, no paging (the full app).
+    YtDlp,
+    /// RustyPipe on a shared client: pages, filters and the SQLite cache (the media edition).
+    RustyPipe,
+}
 
 /// A YouTube search shown in place of the feed.
 struct Search {
     query: String,
-    /// None while yt-dlp is running.
-    outcome: Option<SearchOutcome>,
+    results: Vec<SearchResult>,
+    /// Set when the first page failed and nothing is shown.
+    error: Option<String>,
+    /// A page is on its way.
+    loading: bool,
+    /// Shown from the cache while YouTube is asked again.
+    revalidating: bool,
+    /// Served from the cache.
+    cached: bool,
+    /// Where the next page starts (RustyPipe only).
+    next: Option<Cursor>,
+    key: String,
+    started: Instant,
+    /// Time to the first results on screen.
+    first_ms: Option<u128>,
+    /// Time until YouTube's answer replaced cached results.
+    updated_ms: Option<u128>,
 }
 
 pub struct FeedView {
@@ -73,10 +102,13 @@ pub struct FeedView {
     /// (done, total) while a check is running.
     progress: Option<(usize, usize)>,
     search: Option<Search>,
+    backend: SearchBackend,
+    filters: Filters,
+    expiry: Expiry,
     /// Bumped per search, so a slow search that finishes after a newer one is dropped.
     search_gen: i32,
-    /// Where the search thread leaves its result before signalling `search-finished`.
-    search_inbox: Arc<Mutex<Option<(i32, SearchOutcome)>>>,
+    /// Where search pages wait before `search-finished` hands them to the UI thread.
+    search_inbox: Arc<Mutex<Vec<SearchMsg>>>,
     /// Where the "Add channel" lookup leaves its result before signalling `YtAdd.done`.
     add_inbox: Arc<Mutex<Option<AddOutcome>>>,
     player: Rc<RefCell<PlayerView>>,
@@ -88,7 +120,13 @@ pub fn install(
     store: Rc<Store>,
     db_path: Option<PathBuf>,
     player: Rc<RefCell<PlayerView>>,
+    backend: SearchBackend,
+    expiry: Expiry,
 ) -> Rc<RefCell<FeedView>> {
+    if backend == SearchBackend::RustyPipe {
+        let _ = search_cache::prune(&store, unix_now(), expiry.max_age_secs);
+        yt_search::warm();
+    }
     let rows = Rc::new(VecModel::<FeedRow>::default());
     let g = ui.global::<YtFeed>();
     g.set_rows(ModelRc::from(rows.clone()));
@@ -103,6 +141,9 @@ pub fn install(
         columns: g.get_columns().max(1) as usize,
         progress: None,
         search: None,
+        backend,
+        filters: Filters::default(),
+        expiry,
         search_gen: 0,
         search_inbox: Arc::default(),
         add_inbox: Arc::default(),
@@ -158,6 +199,16 @@ pub fn install(
         move |text| {
             if let Some(v) = v.upgrade() {
                 v.borrow_mut().start_search(text.trim());
+            }
+        }
+    });
+    g.set_search_filters(backend == SearchBackend::RustyPipe);
+    view.borrow().publish_filters();
+    g.on_cycle_filter({
+        let v = Rc::downgrade(&view);
+        move |which| {
+            if let Some(v) = v.upgrade() {
+                v.borrow_mut().cycle_filter(which);
             }
         }
     });
@@ -410,7 +461,7 @@ fn start_check(view: &Rc<RefCell<FeedView>>, manual: bool) {
     }
 }
 
-fn due_now(store: &Store, now: i64, manual: bool) -> minimal_feed_core::Result<Vec<String>> {
+fn due_now(store: &Store, now: i64, manual: bool) -> daily_wisp_core::Result<Vec<String>> {
     let mut due = store.due_channels(Platform::YouTube, now, u32::MAX)?;
     if manual {
         for c in store.list_channels(Platform::YouTube)? {
@@ -524,34 +575,190 @@ impl FeedView {
             self.publish_header();
             return;
         }
+        let key = search_cache::key(query, &self.filters.key());
+        // The same search is already on screen or on its way: no new request.
+        if self.search.as_ref().is_some_and(|s| s.key == key && s.error.is_none()) {
+            return;
+        }
         self.search_gen += 1;
-        self.search = Some(Search { query: query.to_string(), outcome: None });
+        let mut search = Search {
+            query: query.to_string(),
+            results: Vec::new(),
+            error: None,
+            loading: true,
+            revalidating: false,
+            cached: false,
+            next: None,
+            key,
+            started: Instant::now(),
+            first_ms: None,
+            updated_ms: None,
+        };
+        if self.backend == SearchBackend::RustyPipe {
+            if let Ok(Some(hit)) = search_cache::get(&self.store, &search.key) {
+                if let Some(fresh) = self.expiry.freshness(hit.fetched_at, unix_now()) {
+                    search.results = hit.results;
+                    search.next = hit.next;
+                    search.cached = true;
+                    search.first_ms = Some(search.started.elapsed().as_millis());
+                    // Stale: show it now, ask YouTube again in the background.
+                    search.loading = fresh == Freshness::Stale;
+                    search.revalidating = fresh == Freshness::Stale;
+                    eprintln!(
+                        "yt search “{query}”: {} cached results in {} ms ({})",
+                        search.results.len(),
+                        search.first_ms.unwrap_or(0),
+                        if search.revalidating { "stale, asking YouTube again" } else { "fresh" }
+                    );
+                }
+            }
+        }
+        let fetch = search.loading;
+        self.search = Some(search);
         self.regroup();
         self.publish_header();
+        if fetch {
+            self.fetch_page(true, None);
+        }
+    }
 
+    /// Asks for a page of the current search off the UI thread; `search-finished` picks it up.
+    fn fetch_page(&mut self, first: bool, cursor: Option<Cursor>) {
+        let backend = self.backend;
+        let filters = self.filters;
+        let Some(search) = &mut self.search else { return };
+        search.loading = true;
         let (generation, query, inbox, ui) =
-            (self.search_gen, query.to_string(), self.search_inbox.clone(), self.ui.clone());
-        std::thread::spawn(move || {
-            let outcome = ytdlp::search(&query, SEARCH_COUNT);
-            *inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, outcome));
+            (self.search_gen, search.query.clone(), self.search_inbox.clone(), self.ui.clone());
+        let deliver = move |result: Result<Page, String>| {
+            inbox.lock().unwrap_or_else(|e| e.into_inner()).push((generation, first, result));
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui.upgrade() {
                     ui.global::<YtFeed>().invoke_search_finished(generation);
                 }
             });
-        });
+        };
+        match backend {
+            SearchBackend::RustyPipe => yt_search::spawn_page(query, filters, cursor, deliver),
+            SearchBackend::YtDlp => {
+                std::thread::spawn(move || {
+                    let start = Instant::now();
+                    let result =
+                        ytdlp::search(&query, SEARCH_COUNT).map(|results| Page { results, next: None, took: start.elapsed() });
+                    deliver(result);
+                });
+            }
+        }
     }
 
     fn finish_search(&mut self, generation: i32) {
-        let Some((g, outcome)) = self.search_inbox.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        // Stale (a newer search started) or the user went back to the feed meanwhile.
-        if g != generation || g != self.search_gen {
-            return;
+        let msgs: Vec<SearchMsg> = std::mem::take(&mut *self.search_inbox.lock().unwrap_or_else(|e| e.into_inner()));
+        for (g, first, result) in msgs {
+            // Stale (a newer search started) or the user went back to the feed meanwhile.
+            if g != generation || g != self.search_gen {
+                continue;
+            }
+            self.take_page(first, result);
         }
+    }
+
+    fn take_page(&mut self, first: bool, result: Result<Page, String>) {
+        let backend = self.backend;
+        let columns = self.columns;
         let Some(search) = &mut self.search else { return };
-        search.outcome = Some(outcome);
-        self.regroup();
+        search.loading = false;
+        let was_revalidating = std::mem::take(&mut search.revalidating);
+        let page = match result {
+            Ok(page) => page,
+            Err(e) => {
+                eprintln!("yt search “{}” ({backend:?}): failed after {} ms: {e}", search.query, search.started.elapsed().as_millis());
+                // Cached or earlier pages stay on screen; the error only shows when there is nothing.
+                if search.results.is_empty() {
+                    search.error = Some(e);
+                }
+                self.publish_header();
+                return;
+            }
+        };
+        let total_ms = search.started.elapsed().as_millis();
+        eprintln!(
+            "yt search “{}” ({backend:?}): {} page, {} results, network {} ms, since Enter {} ms",
+            search.query,
+            if first { "first" } else { "next" },
+            page.results.len(),
+            page.took.as_millis(),
+            total_ms
+        );
+        let mut regroup = false;
+        let mut append_from = None;
+        if first {
+            if backend == SearchBackend::RustyPipe {
+                let _ = search_cache::put(&self.store, &search.key, unix_now(), &page.results, page.next.as_ref());
+            }
+            // Revalidated with the same results: leave the grid alone (no flash, no new preloads).
+            let same = was_revalidating && search.results == page.results;
+            search.next = page.next;
+            search.cached = false;
+            search.error = None;
+            if was_revalidating {
+                search.updated_ms = Some(total_ms);
+            } else {
+                search.first_ms.get_or_insert(total_ms);
+            }
+            if !same {
+                search.results = page.results;
+                regroup = true;
+            }
+        } else {
+            search.next = page.next;
+            // Pages overlap now and then; a video shows once.
+            let seen: std::collections::HashSet<String> = search.results.iter().map(|r| r.video_id.clone()).collect();
+            let filling = search.results.len() < SEARCH_COUNT as usize;
+            append_from = Some(search.results.len() / columns);
+            search.results.extend(page.results.into_iter().filter(|r| !seen.contains(&r.video_id)));
+            // Pages that fill the first screen are cached with page 1, so a repeat search fills it too.
+            if filling && backend == SearchBackend::RustyPipe {
+                let _ = search_cache::put(&self.store, &search.key, unix_now(), &search.results, search.next.as_ref());
+            }
+        }
+        // Progressive fill: keep going until the first screen is full; the rest loads on scroll.
+        let fill = (search.results.len() < SEARCH_COUNT as usize).then(|| search.next.clone()).flatten();
+        if regroup {
+            self.regroup();
+        }
+        if let Some(row) = append_from {
+            self.append_rows(row);
+        }
+        if let Some(next) = fill {
+            self.fetch_page(false, Some(next));
+        }
         self.publish_header();
+    }
+
+    /// Cycles one search filter (0 upload date, 1 length, 2 sort) and searches again.
+    fn cycle_filter(&mut self, which: i32) {
+        let (u, l, s) = (self.filters.uploaded as i32, self.filters.length as i32, self.filters.sort as i32);
+        self.filters = match which {
+            0 => Filters::from_indices((u + 1) % 5, l, s),
+            1 => Filters::from_indices(u, (l + 1) % 4, s),
+            _ => Filters::from_indices(u, l, (s + 1) % 3),
+        };
+        self.publish_filters();
+        if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
+            self.start_search(&query);
+        }
+    }
+
+    fn publish_filters(&self) {
+        let Some(ui) = self.ui.upgrade() else { return };
+        let g = ui.global::<YtFeed>();
+        let f = self.filters;
+        g.set_filter_date(["Any date", "Today", "This week", "This month", "This year"][f.uploaded as usize].into());
+        g.set_filter_length(["Any length", "Under 4 min", "4–20 min", "Over 20 min"][f.length as usize].into());
+        g.set_filter_sort(["Relevance", "Newest", "Most viewed"][f.sort as usize].into());
+        g.set_filter_date_on(f.uploaded as u8 != 0);
+        g.set_filter_length_on(f.length as u8 != 0);
+        g.set_filter_sort_on(f.sort as u8 != 0);
     }
 
     /// Back to the feed; a search still running is ignored when it finishes.
@@ -565,22 +772,11 @@ impl FeedView {
     }
 
     fn results(&self) -> &[SearchResult] {
-        match &self.search {
-            Some(Search { outcome: Some(Ok(r)), .. }) => r,
-            _ => &[],
-        }
+        self.search.as_ref().map_or(&[], |s| &s.results)
     }
 
-    fn load_more(&mut self) {
-        if self.search.is_some() {
-            return;
-        }
-        let Some(cursor) = self.next else { return };
-        let Ok(page) = self.store.get_feed(Platform::YouTube, &self.filter, Some(cursor), PAGE) else { return };
-        let first_new_row = self.items.len() / self.columns;
-        self.items.extend(page.items);
-        self.next = page.next;
-        // Only the last partial row and the new rows change, so the grid keeps its scroll position.
+    /// Rows from `first_new_row` on changed (items added): update them in place so the grid keeps its scroll.
+    fn append_rows(&mut self, first_new_row: usize) {
         let rows = self.build_rows(first_new_row);
         for (i, row) in rows.into_iter().enumerate() {
             let at = first_new_row + i;
@@ -590,6 +786,25 @@ impl FeedView {
                 self.rows.push(row);
             }
         }
+    }
+
+    fn load_more(&mut self) {
+        if let Some(search) = &self.search {
+            // Search pages: the next one, once the previous arrived.
+            if !search.loading {
+                if let Some(next) = search.next.clone() {
+                    self.fetch_page(false, Some(next));
+                }
+            }
+            return;
+        }
+        let Some(cursor) = self.next else { return };
+        let Ok(page) = self.store.get_feed(Platform::YouTube, &self.filter, Some(cursor), PAGE) else { return };
+        let first_new_row = self.items.len() / self.columns;
+        self.items.extend(page.items);
+        self.next = page.next;
+        // Only the last partial row and the new rows change, so the grid keeps its scroll position.
+        self.append_rows(first_new_row);
     }
 
     fn regroup(&mut self) {
@@ -764,23 +979,34 @@ impl FeedView {
 
         g.set_results(self.search.is_some());
         let (label, title, body) = match &self.search {
-            Some(Search { query, outcome: None }) => (
-                format!("Searching YouTube for “{query}”…"),
-                "Searching YouTube…".to_string(),
-                "This takes a few seconds.".to_string(),
-            ),
-            Some(Search { query, outcome: Some(Err(e)) }) => (
+            Some(Search { query, error: Some(e), .. }) => (
                 format!("Search for “{query}” failed"),
                 "Couldn’t search YouTube".to_string(),
-                e.clone(),
+                format!("Check your connection, then press Enter to try again. ({e})"),
             ),
-            Some(Search { query, outcome: Some(Ok(r)) }) if r.is_empty() => (
+            Some(Search { query, results, loading: true, .. }) if results.is_empty() => (
+                format!("Searching YouTube for “{query}”…"),
+                "Searching YouTube…".to_string(),
+                if self.backend == SearchBackend::YtDlp { "This takes a few seconds." } else { "" }.to_string(),
+            ),
+            Some(Search { query, results, .. }) if results.is_empty() => (
                 format!("No videos on YouTube for “{query}”"),
                 format!("Nothing found for “{query}”"),
-                "Try different words.".to_string(),
+                if self.filters == Filters::default() { "Try different words." } else { "Try different words or fewer filters." }
+                    .to_string(),
             ),
-            Some(Search { query, outcome: Some(Ok(r)) }) => {
-                (format!("{} videos on YouTube for “{query}”", r.len()), String::new(), String::new())
+            Some(s) => {
+                // The timing note is there to compare the two search paths (media edition experiment).
+                let secs = |ms: u128| ms as f64 / 1000.0;
+                let how = match (s.cached, s.revalidating, s.updated_ms, s.first_ms) {
+                    (true, true, _, _) => " · from cache, updating…".to_string(),
+                    (true, false, _, _) => " · from cache".to_string(),
+                    (false, _, Some(ms), _) => format!(" · from cache, updated in {:.1} s", secs(ms)),
+                    (false, _, None, Some(ms)) => format!(" · {:.1} s", secs(ms)),
+                    _ => String::new(),
+                };
+                let more = if s.loading { " · loading more…" } else { "" };
+                (format!("{} videos on YouTube for “{}”{how}{more}", s.results.len(), s.query), String::new(), String::new())
             }
             None if !self.items.is_empty() => (String::new(), String::new(), String::new()),
             None if channels.is_empty() => (

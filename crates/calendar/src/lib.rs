@@ -5,10 +5,10 @@
 //! Repeats are expanded when asked for a range, never stored per occurrence. A monthly event on the
 //! 31st falls on the last day of shorter months, and a yearly 29 February on the 28th in other years.
 
-use minimal_feed_core::marks::parse_day;
-use minimal_feed_core::rusqlite::{params, OptionalExtension, Row};
-use minimal_feed_core::time::{Date, Duration, Month};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::marks::parse_day;
+use daily_wisp_core::rusqlite::{params, OptionalExtension, Row};
+use daily_wisp_core::time::{Date, Duration, Month};
+use daily_wisp_core::{Result, Store};
 
 pub mod holidays;
 pub mod reminders;
@@ -190,7 +190,7 @@ impl EventInput {
 
 const COLUMNS: &str = "id, kind, title, date, time, repeats, note";
 
-fn row_to_event(row: &Row) -> minimal_feed_core::rusqlite::Result<Event> {
+fn row_to_event(row: &Row) -> daily_wisp_core::rusqlite::Result<Event> {
     let kind: String = row.get(1)?;
     let date: String = row.get(3)?;
     let repeats: String = row.get(5)?;

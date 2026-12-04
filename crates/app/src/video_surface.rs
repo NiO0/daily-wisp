@@ -93,7 +93,7 @@ mod win {
             let handle = ui.window().window_handle();
             let RawWindowHandle::Win32(h) = handle.window_handle().ok()?.as_raw() else { return None };
             let parent = h.hwnd.get() as HWND;
-            let class = wide("MinimalFeedVideo");
+            let class = wide("DailyWispVideo");
             // SAFETY: plain Win32 calls on the app's own window; every pointer passed lives for the call.
             unsafe {
                 // The parent must not paint over its child, whichever renderer Slint uses.

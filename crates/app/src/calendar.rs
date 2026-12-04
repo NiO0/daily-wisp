@@ -7,16 +7,16 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
-use minimal_feed_calendar::holidays::{self, Holiday};
-use minimal_feed_calendar::reminders::{self, Alert};
-use minimal_feed_calendar::{self as calendar, EventInput, Kind, Occurrence, Repeats};
-use minimal_feed_core::marks::{parse_day, DayMark, MarkKind, MarkSource};
-use minimal_feed_core::week::Week;
-use minimal_feed_core::{schedule, Store};
+use daily_wisp_calendar::holidays::{self, Holiday};
+use daily_wisp_calendar::reminders::{self, Alert};
+use daily_wisp_calendar::{self as calendar, EventInput, Kind, Occurrence, Repeats};
+use daily_wisp_core::marks::{parse_day, DayMark, MarkKind, MarkSource};
+use daily_wisp_core::week::Week;
+use daily_wisp_core::{schedule, Store};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
-use minimal_feed_core::http::HttpFetcher;
+use daily_wisp_core::http::HttpFetcher;
 
 use crate::day::Today;
 use crate::deck_view::unix_now;
@@ -847,7 +847,7 @@ pub fn install(
 
 /// Sample deadlines and occasions around `today` for `--demo` (mockup calendar.html A). The expense report
 /// reminds at 10:00 today (`--clock 10:15` shows the card).
-pub fn seed_demo(store: &Store, today: Date) -> minimal_feed_core::Result<()> {
+pub fn seed_demo(store: &Store, today: Date) -> daily_wisp_core::Result<()> {
     let day = |n: i64| today + Duration::days(n);
     let monthly_5 = Date::from_calendar_date(today.year(), today.month(), 5).expect("5th exists");
     let events = [

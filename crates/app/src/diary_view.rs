@@ -16,9 +16,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use minimal_feed_core::http::HttpFetcher;
-use minimal_feed_core::Store;
-use minimal_feed_diary::{self as diary, Entry, FoundCover, Kind, NewEntry, Status};
+use daily_wisp_core::http::HttpFetcher;
+use daily_wisp_core::Store;
+use daily_wisp_diary::{self as diary, Entry, FoundCover, Kind, NewEntry, Status};
 use slint::{Color, ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 use time::{Date, Month};
 
@@ -781,7 +781,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>, today: &Rc<Today>) -> Rc<RefCe
 }
 
 /// A few games and books, with real cover links (fetched like feed thumbnails), for `--demo`.
-pub fn seed_demo(store: &Store, today: Date) -> Result<(), minimal_feed_core::Error> {
+pub fn seed_demo(store: &Store, today: Date) -> Result<(), daily_wisp_core::Error> {
     let steam = |id: u32| format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900.jpg");
     let ol = |id: u32| format!("https://covers.openlibrary.org/b/id/{id}-L.jpg");
     let date = |y: i32, m: Month, d: u8| Date::from_calendar_date(y, m, d).map(|d| d.to_string()).unwrap_or_default();

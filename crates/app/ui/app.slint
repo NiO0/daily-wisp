@@ -69,7 +69,7 @@ component CardHead inherits HorizontalLayout {
 }
 
 export component MainWindow inherits Window {
-    title: "Minimal Feed";
+    title: Modules.media-only ? "Daily Wisp Media" : "Daily Wisp";
     preferred-width: 1440px;
     preferred-height: 1024px;
     min-width: Tok.size-min-window-width;
@@ -181,7 +181,7 @@ export component MainWindow inherits Window {
         HorizontalLayout {
             Sidebar {
                 page <=> root.page;
-                shown: [true, Modules.youtube, Modules.twitch, Modules.workouts, Modules.groceries, Modules.calendar, Modules.diary, Modules.music];
+                shown: [!Modules.media-only, Modules.youtube, Modules.twitch, Modules.workouts, Modules.groceries, Modules.calendar, Modules.diary, Modules.music];
             }
             content := Rectangle {
                 background: Theme.c.bg-page;

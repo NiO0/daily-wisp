@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use minimal_feed_core::thumbs::ThumbCache;
+use daily_wisp_core::thumbs::ThumbCache;
 use slint::{ComponentHandle, Image, SharedString};
 
 use crate::{MainWindow, Thumbs};

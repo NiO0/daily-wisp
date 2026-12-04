@@ -25,7 +25,7 @@ impl HttpFetcher {
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(timeout))
             .http_status_as_error(false)
-            .user_agent(concat!("minimal-feed/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("daily-wisp/", env!("CARGO_PKG_VERSION")))
             .build();
         HttpFetcher { agent: config.into() }
     }

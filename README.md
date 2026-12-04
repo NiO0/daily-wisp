@@ -2,7 +2,7 @@
 
 A lightweight native desktop app that combines a creator feed (YouTube and Twitch) with a small daily planner. It is built in Rust with a [Slint](https://slint.dev) UI and plays video in an embedded [mpv](https://mpv.io) player. The main goal is low CPU and RAM use while staying fast.
 
-> Work in progress. Windows only for now (Linux is planned). Some code still uses the old name, Minimal Feed (`minimal-feed-*` crates).
+> Work in progress. Windows only for now (Linux is planned). The app was called Minimal Feed until December 2026; on first start it moves the old data folder, database and saved Twitch login to the new name.
 
 ## Features
 
@@ -34,9 +34,26 @@ A lightweight native desktop app that combines a creator feed (YouTube and Twitc
 ## Build and run
 
 ```sh
-cargo run -p minimal-feed            # dev build
-cargo build --release -p minimal-feed
+cargo run -p daily-wisp              # dev build
+cargo build --release -p daily-wisp
 ```
+
+### Media edition
+
+A second version with only the media modules (YouTube, Twitch, Music), for testing speed and performance. It shares the database with the full app.
+
+```sh
+cargo run -p daily-wisp -- --media
+```
+
+Or copy the exe as `daily-wisp-media.exe`: any exe whose name ends in `-media` starts as the media edition.
+
+Its YouTube search uses [RustyPipe](https://crates.io/crates/rustypipe) (YouTube's own API on one shared client and a small Tokio runtime) instead of a yt-dlp process per search:
+
+- Results arrive page by page: the first page fills the grid, more pages load on scroll.
+- Filters: upload date, length and sort (chips next to the results).
+- The first page of each search is cached in SQLite (`ytsearch_cache`) with stale-while-revalidate: fresh for 1 hour, then shown at once while YouTube is asked again, dropped after 7 days. Change these with the settings `ytsearch_fresh_secs` / `ytsearch_max_age_secs`, or for one run with `--search-fresh <secs>` / `--search-max-age <secs>`.
+- The results line and stderr show the timings (`yt search …: network N ms, since Enter N ms`), for comparing the two paths. `--search-backend ytdlp|rustypipe` picks either one in both editions.
 
 The release build is a single exe with the C runtime linked in. `.cargo/config.toml` sets `rust-lld` as the linker and raises `RUST_MIN_STACK`, which rustc needs to compile the Slint-generated code.
 
@@ -44,7 +61,7 @@ Useful flags for testing: `--demo`, `--onboarding`, `--page <name>`, `--week-mid
 
 ### Twitch
 
-The Twitch login needs a Twitch app Client ID. Register a **Public** app at [dev.twitch.tv](https://dev.twitch.tv/console) and paste its Client ID in Settings, or set `BUNDLED_CLIENT_ID` in `crates/app/src/twitch_view.rs`.
+The app ships its own Twitch Client ID (a **Public** app, so there is no secret), set as `BUNDLED_CLIENT_ID` in `crates/app/src/twitch_view.rs`. Users only press Connect and enter the code Twitch shows. A Client ID saved in the setting `twitch_client_id` overrides the built-in one. If `BUNDLED_CLIENT_ID` is empty, the app asks each user to register their own app at [dev.twitch.tv](https://dev.twitch.tv/console) and paste its Client ID.
 
 ## Project layout
 

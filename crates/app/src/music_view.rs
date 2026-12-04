@@ -16,12 +16,12 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
 
-use minimal_feed_core::audio::{Audio, AudioEvent};
-use minimal_feed_core::http::HttpFetcher;
-use minimal_feed_core::player::{find_mpv, Quality};
-use minimal_feed_core::youtube_play::Prefetcher;
-use minimal_feed_core::Store;
-use minimal_feed_music::{self as music, Played, Station, Track};
+use daily_wisp_core::audio::{Audio, AudioEvent};
+use daily_wisp_core::http::HttpFetcher;
+use daily_wisp_core::player::{find_mpv, Quality};
+use daily_wisp_core::youtube_play::Prefetcher;
+use daily_wisp_core::Store;
+use daily_wisp_music::{self as music, Played, Station, Track};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::media_session::{self, Button, NowPlaying, Source};

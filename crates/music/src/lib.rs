@@ -6,8 +6,8 @@
 //! Internet radio comes from radio-browser.info (free, open): the `*_url` helpers and
 //! [`parse_stations`]. Liked songs, saved stations and recently played live in the `music_` tables.
 
-use minimal_feed_core::rusqlite::params;
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::params;
+use daily_wisp_core::{Result, Store};
 use serde_json::{json, Value};
 
 /// Module name used for migrations and the `music_` table prefix.

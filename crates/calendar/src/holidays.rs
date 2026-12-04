@@ -6,9 +6,9 @@
 //! Google's feed ids are not ISO codes ("en.sa" is South Africa, Saudi Arabia is "en.saudiarabian"), so
 //! every country here was checked by hand against the feed's "Holidays in <country>" line (19 Nov 2026).
 
-use minimal_feed_core::{Result, Store};
-use minimal_feed_core::marks::parse_day;
-use minimal_feed_core::time::{Date, Duration, Month};
+use daily_wisp_core::{Result, Store};
+use daily_wisp_core::marks::parse_day;
+use daily_wisp_core::time::{Date, Duration, Month};
 
 /// Settings key: the ISO 3166 code of the chosen country, or "" for no holidays.
 pub const COUNTRY_KEY: &str = "calendar.country";

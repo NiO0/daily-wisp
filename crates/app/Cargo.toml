@@ -1,20 +1,20 @@
 [package]
-name = "minimal-feed"
+name = "daily-wisp"
 version = "0.1.0"
 edition = "2021"
-description = "Minimal Feed desktop app: Slint UI over minimal-feed-core and its modules"
+description = "Daily Wisp desktop app: Slint UI over daily-wisp-core and its modules"
 
 [dependencies]
 # Draws the Diary spine titles already turned (src/spine_text.rs); already in the tree through Slint.
 ab_glyph = "0.2"
-minimal-feed-core = { path = "../core" }
-minimal-feed-tasks = { path = "../tasks" }
-minimal-feed-workouts = { path = "../workouts" }
-minimal-feed-groceries = { path = "../groceries" }
-minimal-feed-focus = { path = "../focus" }
-minimal-feed-calendar = { path = "../calendar" }
-minimal-feed-diary = { path = "../diary" }
-minimal-feed-music = { path = "../music" }
+daily-wisp-core = { path = "../core", features = ["rustypipe"] }
+daily-wisp-tasks = { path = "../tasks" }
+daily-wisp-workouts = { path = "../workouts" }
+daily-wisp-groceries = { path = "../groceries" }
+daily-wisp-focus = { path = "../focus" }
+daily-wisp-calendar = { path = "../calendar" }
+daily-wisp-diary = { path = "../diary" }
+daily-wisp-music = { path = "../music" }
 # raw-window-handle: the app window's handle, which mpv's native child window is parented to.
 # unstable-winit-030: files dropped on the window (YouTube import). That module may change in a minor release.
 slint = { version = "~1.18", features = ["raw-window-handle-06", "unstable-winit-030"] }

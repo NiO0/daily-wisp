@@ -1,8 +1,8 @@
 [package]
-name = "minimal-feed-core"
+name = "daily-wisp-core"
 version = "0.1.0"
 edition = "2021"
-description = "UI-agnostic core for the Minimal Feed app: item model, SQLite/FTS5 store, source adapters"
+description = "UI-agnostic core for the Daily Wisp app: item model, SQLite/FTS5 store, source adapters"
 
 [dependencies]
 rusqlite = { version = "0.32.1", features = ["bundled"] }
@@ -10,6 +10,8 @@ quick-xml = "0.37.1"
 time = { version = "0.3.36", features = ["parsing"] }
 thiserror = "2.0.3"
 ureq = { version = "3.5.2", optional = true }
+rustypipe = { version = "0.11.4", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 serde_json = "1.0.151"
 # Takeout ZIPs: read-only deflate (flate2's default pure-Rust backend), no zopfli compressor.
 flate2 = "1.1.11"
@@ -19,6 +21,8 @@ zip = { version = "2", default-features = false, features = ["deflate-flate2", "
 default = ["http"]
 # Real network client. Off = core builds with only the Fetcher trait (tests, other clients).
 http = ["dep:ureq"]
+# YouTube search through RustyPipe on a small Tokio runtime (src/yt_search.rs).
+rustypipe = ["dep:rustypipe", "dep:tokio"]
 
 [[example]]
 name = "poll"

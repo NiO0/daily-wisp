@@ -4,8 +4,8 @@
 //!
 //! Only mpv goes in the job, not the app itself, so a browser opened from the app keeps running.
 
-use minimal_feed_core::audio::Audio;
-use minimal_feed_core::player::Mpv;
+use daily_wisp_core::audio::Audio;
+use daily_wisp_core::player::Mpv;
 
 #[cfg(not(windows))]
 pub fn tie_to_app(_mpv: &Mpv) {}

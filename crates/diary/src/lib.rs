@@ -7,8 +7,8 @@
 //! [`parse_cover`] find one on Steam (games), Open Library (books), Wikipedia (movies) or TVmaze (TV shows).
 //! Which shelves the page shows is a setting here too ([`shelves`]).
 
-use minimal_feed_core::rusqlite::{params, OptionalExtension, Row};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::{params, OptionalExtension, Row};
+use daily_wisp_core::{Result, Store};
 
 pub const MODULE: &str = "diary";
 
@@ -144,7 +144,7 @@ pub struct Entry {
 const COLUMNS: &str =
     "id, kind, title, by_name, cover, status, rating, progress, total, started_on, finished_on, note";
 
-fn row_to_entry(row: &Row) -> minimal_feed_core::rusqlite::Result<Entry> {
+fn row_to_entry(row: &Row) -> daily_wisp_core::rusqlite::Result<Entry> {
     Ok(Entry {
         id: row.get(0)?,
         kind: Kind::from_i64(row.get(1)?),

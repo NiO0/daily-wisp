@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use minimal_feed_core::import::{self, ImportDiff, ImportError, ImportFile};
-use minimal_feed_core::{Platform, Store};
+use daily_wisp_core::import::{self, ImportDiff, ImportError, ImportFile};
+use daily_wisp_core::{Platform, Store};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 
 use crate::deck_view::unix_now;

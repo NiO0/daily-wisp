@@ -4,7 +4,7 @@
 //! no store wired up yet, so there the secret falls back to the settings table (plain text in the app's
 //! database file); a Secret Service backend is the follow-up for Linux.
 
-use minimal_feed_core::Store;
+use daily_wisp_core::Store;
 
 #[cfg(windows)]
 mod imp {
@@ -36,7 +36,7 @@ mod imp {
 
     pub fn save(name: &str, value: &str) -> bool {
         let mut target = wide(name);
-        let mut user = wide("minimal-feed");
+        let mut user = wide("daily-wisp");
         let mut blob = value.as_bytes().to_vec();
         // SAFETY: all pointers outlive the call; CredWriteW copies what it needs.
         unsafe {
@@ -62,17 +62,27 @@ mod imp {
 
 #[cfg(windows)]
 pub fn load(_store: &Store, name: &str) -> Option<String> {
-    imp::load(&format!("MinimalFeed/{name}"))
+    let target = format!("DailyWisp/{name}");
+    if let Some(v) = imp::load(&target) {
+        return Some(v);
+    }
+    // Saved under the old app name (Minimal Feed, before 4 Dec 2026): move it to the new name once.
+    let old = format!("MinimalFeed/{name}");
+    let v = imp::load(&old)?;
+    if imp::save(&target, &v) {
+        imp::delete(&old);
+    }
+    Some(v)
 }
 
 #[cfg(windows)]
 pub fn save(_store: &Store, name: &str, value: &str) -> bool {
-    imp::save(&format!("MinimalFeed/{name}"), value)
+    imp::save(&format!("DailyWisp/{name}"), value)
 }
 
 #[cfg(windows)]
 pub fn delete(_store: &Store, name: &str) {
-    imp::delete(&format!("MinimalFeed/{name}"));
+    imp::delete(&format!("DailyWisp/{name}"));
 }
 
 #[cfg(not(windows))]

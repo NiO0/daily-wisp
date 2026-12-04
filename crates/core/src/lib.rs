@@ -1,4 +1,4 @@
-//! UI-agnostic core for the Minimal Feed app (handover sections 3 and 11).
+//! UI-agnostic core for the Daily Wisp app (handover sections 3 and 11).
 //!
 //! No UI types live here: the UI calls into [`store::Store`] and the source
 //! adapters, and renders whatever comes back.
@@ -14,6 +14,7 @@ pub mod model;
 pub mod player;
 pub mod poll;
 pub mod schedule;
+pub mod search_cache;
 pub mod store;
 #[cfg(feature = "http")]
 pub mod thumbs;
@@ -23,6 +24,9 @@ pub mod youtube;
 pub mod youtube_play;
 pub mod week;
 pub mod ytdlp;
+/// YouTube search over RustyPipe + Tokio (the media edition's fast path).
+#[cfg(feature = "rustypipe")]
+pub mod yt_search;
 
 pub use error::{Error, Result};
 /// Re-exported so modules use the same SQLite binding as the store.

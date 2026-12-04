@@ -8,8 +8,8 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use minimal_feed_core::Store;
-use minimal_feed_groceries::{self as groceries, Item, Suggestion, AISLES};
+use daily_wisp_core::Store;
+use daily_wisp_groceries::{self as groceries, Item, Suggestion, AISLES};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
@@ -347,7 +347,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>, today: &Rc<Today>) {
 /// The mockup's list: a few aisles, a note, two items already checked; three past trips (weekly,
 /// so suggestions have history) and five staples, two of them off. With `on_today` the grocery day
 /// is today, so the home page shows the widget.
-pub fn seed_demo(store: &Store, today: Date, on_today: bool) -> Result<(), minimal_feed_core::Error> {
+pub fn seed_demo(store: &Store, today: Date, on_today: bool) -> Result<(), daily_wisp_core::Error> {
     let now = crate::deck_view::unix_now();
     let trips: [(i64, &[(&str, &str)]); 3] = [
         (23, &[("Eggs 12", "Dairy & eggs"), ("Oat milk", "Dairy & eggs"), ("Lemons 4", "Produce"), ("Bananas 6", "Produce"), ("Oats", "Pantry")]),

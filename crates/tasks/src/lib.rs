@@ -3,8 +3,8 @@
 //! Owns the `tasks_` tables in the shared SQLite file and nothing else. The UI
 //! shows open tasks sorted by priority, highest first.
 
-use minimal_feed_core::rusqlite::{params, OptionalExtension, Row};
-use minimal_feed_core::{Result, Store};
+use daily_wisp_core::rusqlite::{params, OptionalExtension, Row};
+use daily_wisp_core::{Result, Store};
 
 pub mod marks;
 
@@ -91,7 +91,7 @@ pub struct NewTask {
 
 const COLUMNS: &str = "id, title, body, category, priority, due_date, created_at, done_at";
 
-fn row_to_task(row: &Row) -> minimal_feed_core::rusqlite::Result<Task> {
+fn row_to_task(row: &Row) -> daily_wisp_core::rusqlite::Result<Task> {
     let category: String = row.get(3)?;
     Ok(Task {
         id: row.get(0)?,

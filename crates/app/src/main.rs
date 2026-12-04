@@ -1,6 +1,6 @@
-//! Minimal Feed desktop app (Slint UI over the UI-agnostic core).
+//! Daily Wisp desktop app (Slint UI over the UI-agnostic core).
 //!
-//! `minimal-feed --demo` runs on an in-memory database seeded with sample tasks and videos.
+//! `daily-wisp --demo` runs on an in-memory database seeded with sample tasks and videos.
 //! `--page youtube` (or twitch, workouts, groceries, calendar, diary, settings) opens on that page. `--grocery-day` (with `--demo`)
 //! makes today grocery day. `--shopping` opens shopping mode; `--type <text>` types into the groceries add field
 //! (suggestions show); `--focus-start` starts the focus timer (testing).
@@ -63,15 +63,15 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use minimal_feed_core::marks::MarkSource;
-use minimal_feed_core::{schedule, Channel, Item, ItemKind, Platform, Store};
-use minimal_feed_tasks::{self as tasks, Category, NewTask};
-use minimal_feed_calendar as calendar_module;
-use minimal_feed_diary as diary;
-use minimal_feed_focus as focus;
-use minimal_feed_groceries as groceries;
-use minimal_feed_music as music;
-use minimal_feed_workouts as workouts;
+use daily_wisp_core::marks::MarkSource;
+use daily_wisp_core::{schedule, search_cache, yt_search, Channel, Item, ItemKind, Platform, Store};
+use daily_wisp_tasks::{self as tasks, Category, NewTask};
+use daily_wisp_calendar as calendar_module;
+use daily_wisp_diary as diary;
+use daily_wisp_focus as focus;
+use daily_wisp_groceries as groceries;
+use daily_wisp_music as music;
+use daily_wisp_workouts as workouts;
 
 slint::include_modules!();
 
@@ -81,7 +81,26 @@ fn data_dir() -> PathBuf {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("MinimalFeed")
+    let dir = base.join("DailyWisp");
+    // The app was called Minimal Feed until 4 Dec 2026: move its folder once so the data carries over.
+    let old = base.join("MinimalFeed");
+    if !dir.exists() && old.is_dir() {
+        let _ = std::fs::rename(&old, &dir);
+    }
+    dir
+}
+
+/// Renames the database from its Minimal Feed name (and its WAL/SHM files) once.
+fn migrate_db_name(dir: &std::path::Path) {
+    if dir.join("daily-wisp.db").exists() {
+        return;
+    }
+    for ext in ["db", "db-wal", "db-shm"] {
+        let old = dir.join(format!("minimal-feed.{ext}"));
+        if old.exists() {
+            let _ = std::fs::rename(&old, dir.join(format!("daily-wisp.{ext}")));
+        }
+    }
 }
 
 fn local_today() -> time::Date {
@@ -95,7 +114,7 @@ fn parse_date(s: &str) -> Option<time::Date> {
     time::Date::from_calendar_date(y, time::Month::try_from(u8::try_from(m).ok()?).ok()?, u8::try_from(d).ok()?).ok()
 }
 
-fn seed_demo(store: &Store, today: time::Date) -> Result<(), minimal_feed_core::Error> {
+fn seed_demo(store: &Store, today: time::Date) -> Result<(), daily_wisp_core::Error> {
     let day = |offset: i64| (today + time::Duration::days(offset)).to_string();
     let samples = [
         ("Finish Q4 slide deck", Category::Work, 1, "Merge the metrics from Lina, add the hiring plan slide, send to Omar before Monday standup.", day(2)),
@@ -112,7 +131,7 @@ fn seed_demo(store: &Store, today: time::Date) -> Result<(), minimal_feed_core::
 }
 
 /// A few followed channels with recent videos, so the YouTube and Twitch pages have something to show offline.
-fn seed_demo_feed(store: &mut Store, now: i64) -> Result<(), minimal_feed_core::Error> {
+fn seed_demo_feed(store: &mut Store, now: i64) -> Result<(), daily_wisp_core::Error> {
     let videos = [
         ("UCsXVk37bltHxD1rDPwtNM8Q", "Kurzgesagt – In a Nutshell", "What Happens If You Fall Into a Black Hole?", 2, Some(752)),
         ("UCdemoMisa0000000000000a", "Japanese Ammo with Misa", "Every Japanese Particle Explained in One Video (は, が, を, に, で, へ, と, も, の, や…)", 3, Some(3858)),
@@ -222,17 +241,56 @@ fn update_ytdlp(store: &Store) {
     if now - checked < 24 * 3600 || store.set_setting(YTDLP_CHECKED_KEY, &now.to_string()).is_err() {
         return;
     }
-    std::thread::spawn(|| match minimal_feed_core::ytdlp::update() {
+    std::thread::spawn(|| match daily_wisp_core::ytdlp::update() {
         Ok(done) => eprintln!("yt-dlp update: {done}"),
         Err(e) => eprintln!("yt-dlp update failed: {e}"),
     });
 }
 
+/// The media edition: YouTube, Twitch and Music only, with RustyPipe search. `--media`, or an exe whose
+/// name ends in `-media` (a copy named daily-wisp-media.exe).
+fn media_edition() -> bool {
+    std::env::args().any(|a| a == "--media")
+        || std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
+            .is_some_and(|s| s.ends_with("-media"))
+}
+
+/// `--search-backend ytdlp|rustypipe` picks the YouTube search path; otherwise the media edition uses RustyPipe.
+fn search_backend(media: bool) -> feed_view::SearchBackend {
+    match std::env::args().skip_while(|a| a != "--search-backend").nth(1).as_deref() {
+        Some("ytdlp") => feed_view::SearchBackend::YtDlp,
+        Some("rustypipe") => feed_view::SearchBackend::RustyPipe,
+        _ if media => feed_view::SearchBackend::RustyPipe,
+        _ => feed_view::SearchBackend::YtDlp,
+    }
+}
+
+/// Search cache expiry from Settings, with `--search-fresh <secs>` / `--search-max-age <secs>` for this run.
+fn search_expiry(store: &Store) -> search_cache::Expiry {
+    let mut e = search_cache::Expiry::from_settings(store);
+    let flag = |name: &str| std::env::args().skip_while(|a| a != name).nth(1).and_then(|v| v.parse::<i64>().ok());
+    if let Some(v) = flag("--search-fresh") {
+        e.fresh_secs = v.max(0);
+    }
+    if let Some(v) = flag("--search-max-age") {
+        e.max_age_secs = v.max(0);
+    }
+    e.max_age_secs = e.max_age_secs.max(e.fresh_secs);
+    e
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let demo = std::env::args().any(|a| a == "--demo");
+    let media = media_edition();
     let today = local_today();
 
-    let db_path = (!demo).then(|| data_dir().join("minimal-feed.db"));
+    let db_path = (!demo).then(|| {
+        let dir = data_dir();
+        migrate_db_name(&dir);
+        dir.join("daily-wisp.db")
+    });
     let mut store = match &db_path {
         None => Store::open_in_memory()?,
         Some(path) => {
@@ -247,8 +305,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     calendar_module::enable(&mut store)?;
     diary::enable(&mut store)?;
     music::enable(&mut store)?;
-    // Before anything is stored: a new database opens the setup wizard (`--onboarding` forces it).
-    let first_run = std::env::args().any(|a| a == "--onboarding") || (!demo && onboarding_view::first_run(&store));
+    search_cache::enable(&mut store)?;
+    // Before anything is stored: a new database opens the setup wizard (`--onboarding` forces it). The
+    // media edition skips it: its wizard would offer planner modules it does not load.
+    let first_run =
+        std::env::args().any(|a| a == "--onboarding") || (!demo && !media && onboarding_view::first_run(&store));
     if demo {
         seed_demo(&store, today)?;
         workouts_view::seed_demo(&store, today)?;
@@ -274,6 +335,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let low_memory = settings_view::low_memory(&store);
     settings_view::select_renderer(low_memory)?;
     let ui = MainWindow::new()?;
+    if media {
+        ui.global::<Modules>().set_media_only(true);
+        ui.set_page(1);
+    }
     if let Some(page) = std::env::args().skip_while(|a| a != "--page").nth(1) {
         ui.set_page(match page.as_str() { "youtube" => 1, "twitch" => 2, "workouts" => 3, "groceries" => 4, "calendar" => 5, "diary" => 6, "music" => 7, "settings" => 9, _ => 0 });
     }
@@ -284,7 +349,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let day = day.clone();
         slint::Timer::single_shot(std::time::Duration::from_secs(secs), move || day.set(day.get() + time::Duration::days(1)));
     }
-    let _deck = deck_view::install(&ui, store.clone(), &day)?;
+    // The home page's task deck; the media edition has no home page.
+    let _deck = if media { None } else { Some(deck_view::install(&ui, store.clone(), &day)?) };
     settings_view::install(&ui, store.clone(), low_memory);
     let _mpv_check = (!std::env::args().any(|a| a == "--mpv-missing")).then(|| player_setup::install(&ui, store.clone()));
     let clock = std::env::args().skip_while(|a| a != "--clock").nth(1).and_then(|t| {
@@ -299,7 +365,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Modules that are off are not loaded (handover 18.3). The planner modules can be loaded later, when
     // turned on in Settings; each installer keeps what it loads alive for the rest of the run.
     let on = |i: usize| schedule::enabled(&store, settings_view::MODULES[i].0);
-    let loaded = [on(0), on(1), on(2), on(3), on(4), on(5), on(6), on(7)];
+    // The media edition never loads the planner modules (workouts, groceries, focus, calendar, diary).
+    let planner = |i: usize| !media && on(i);
+    let loaded = [on(0), on(1), planner(2), planner(3), planner(4), planner(5), planner(6), on(7)];
     let keep: Rc<RefCell<Vec<Box<dyn std::any::Any>>>> = Rc::default();
     let installers: Vec<Option<settings_view::Installer>> = vec![
         None,
@@ -422,7 +490,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let player = player_view::install(&ui, store.clone());
     let twitch = loaded[1].then(|| twitch_view::install(&ui, store.clone(), db_path.clone(), player.clone()));
-    let feed = loaded[0].then(|| feed_view::install(&ui, store.clone(), db_path, player.clone()));
+    let backend = search_backend(media);
+    if backend == feed_view::SearchBackend::RustyPipe {
+        yt_search::set_storage_dir(data_dir());
+    }
+    let expiry = search_expiry(&store);
+    let feed = loaded[0].then(|| feed_view::install(&ui, store.clone(), db_path, player.clone(), backend, expiry));
     install_follow(&ui, player.clone(), feed.clone(), twitch);
     let _import = feed.map(|feed| import_view::install(&ui, store, feed));
     if std::env::args().any(|a| a == "--steps") {
@@ -485,6 +558,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         } else {
             g.set_removing(id.into());
         }
+    }
+    if let Some(words) = std::env::args().skip_while(|a| a != "--yt-search").nth(1) {
+        ui.set_page(1);
+        let g = ui.global::<YtFeed>();
+        g.set_query(words.clone().into());
+        g.invoke_search(words.into());
     }
     if let Some(words) = std::env::args().skip_while(|a| a != "--search").nth(1) {
         ui.set_page(2);

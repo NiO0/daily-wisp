@@ -93,6 +93,8 @@ export global Modules {
     in property <bool> calendar: true;
     in property <bool> diary: true;
     in property <bool> music: true;
+    // The media edition (`--media`): only YouTube, Twitch and Music; no home page, no planner switches.
+    in property <bool> media-only;
     in property <[ModuleRow]> rows;
     callback toggle(int);
     // The row whose schedule editor is open, or -1.
@@ -461,7 +463,8 @@ component FeedsCard inherits SettingsCard {
             }
         }
     }
-    HorizontalLayout {
+    // Only when the app has no Client ID of its own: then each user registers one.
+    if !TwFeed.bundled-client-id: HorizontalLayout {
         spacing: Tok.space-s;
         padding-bottom: 10px;
         VerticalLayout {
@@ -554,7 +557,7 @@ export global DataSettings {
     in property <string> chosen-info;
     // The second step of Delete: "Delete all Workouts data?".
     in-out property <bool> confirming;
-    // The last result: "Saved minimal-feed-2026-11-19.zip." or an error.
+    // The last result: "Saved daily-wisp-2026-11-19.zip." or an error.
     in property <string> status;
     callback choose(int);
     callback export();

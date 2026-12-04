@@ -104,6 +104,17 @@ export global YtFeed {
     callback polled(int, int);
     callback avatars-ready();
     callback search-finished(int);
+    // Search filters (media edition, RustyPipe search): shown while true. Each chip cycles its options;
+    // the label is the current option and `-on` marks a non-default one.
+    in property <bool> search-filters;
+    in property <string> filter-date: "Any date";
+    in property <string> filter-length: "Any length";
+    in property <string> filter-sort: "Relevance";
+    in property <bool> filter-date-on;
+    in property <bool> filter-length-on;
+    in property <bool> filter-sort-on;
+    // 0 upload date, 1 length, 2 sort.
+    callback cycle-filter(int);
 }
 
 export component Chip inherits Squishy {
@@ -547,6 +558,9 @@ export component YouTubeFeedPage inherits Rectangle {
                 overflow: elide;
                 horizontal-stretch: 1;
             }
+            if YtFeed.search-filters: Chip { text: YtFeed.filter-date; on: YtFeed.filter-date-on; clicked => { YtFeed.cycle-filter(0); } }
+            if YtFeed.search-filters: Chip { text: YtFeed.filter-length; on: YtFeed.filter-length-on; clicked => { YtFeed.cycle-filter(1); } }
+            if YtFeed.search-filters: Chip { text: YtFeed.filter-sort; on: YtFeed.filter-sort-on; clicked => { YtFeed.cycle-filter(2); } }
         }
         if !YtFeed.results && !root.compact && !root.guest: HorizontalLayout {
             padding-top: 16px;

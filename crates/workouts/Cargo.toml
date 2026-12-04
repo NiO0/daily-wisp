@@ -1,8 +1,8 @@
 [package]
-name = "minimal-feed-workouts"
+name = "daily-wisp-workouts"
 version = "0.1.0"
 edition = "2021"
 description = "Workouts module: exercises with sets, reps, tempo and difficulty, and the logged sets, in its own workouts_ tables"
 
 [dependencies]
-minimal-feed-core = { path = "../core", default-features = false }
+daily-wisp-core = { path = "../core", default-features = false }

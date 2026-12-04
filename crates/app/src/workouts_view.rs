@@ -10,17 +10,17 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use minimal_feed_core::Store;
-use minimal_feed_workouts::progression::{self, format_number, parse_levels};
-use minimal_feed_workouts::{self as workouts, on_day, Days, DifficultyKind, Exercise, ExerciseInput, Proposal, Rule, StepKind};
+use daily_wisp_core::Store;
+use daily_wisp_workouts::progression::{self, format_number, parse_levels};
+use daily_wisp_workouts::{self as workouts, on_day, Days, DifficultyKind, Exercise, ExerciseInput, Proposal, Rule, StepKind};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use time::{Date, Duration};
 
-use minimal_feed_workouts::progression::{EventKind, Target};
-use minimal_feed_workouts::stats::{self, SessionBest};
+use daily_wisp_workouts::progression::{EventKind, Target};
+use daily_wisp_workouts::stats::{self, SessionBest};
 
 use crate::day::Today;
-use minimal_feed_core::week::Week;
+use daily_wisp_core::week::Week;
 use crate::{ChangeData, ExerciseData, MainWindow, ProgressRow, ProposalData, WeekDay, Workouts};
 
 const DAY_NAMES: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -643,7 +643,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>, today: &Rc<Today>) {
 /// Upper body is on today's weekday and three days later, lower body the day after each. The last
 /// two sessions of each are logged and today's session is partly done. Ring rows (2 sessions at the
 /// top) and goblet squats (1 needed) are ready for their next step, so the proposals show.
-pub fn seed_demo(store: &Store, today: Date) -> Result<(), minimal_feed_core::Error> {
+pub fn seed_demo(store: &Store, today: Date) -> Result<(), daily_wisp_core::Error> {
     let w = weekday(today);
     let days = |a: u8, b: u8| (1 << ((w + a) % 7)) | (1 << ((w + b) % 7));
     let (upper, lower) = (days(0, 3), days(1, 4));

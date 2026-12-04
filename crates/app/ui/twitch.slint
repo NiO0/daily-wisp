@@ -58,6 +58,8 @@ export global TwFeed {
     // Shown over the steps, or in the banner above the grid.
     in property <string> error;
     in-out property <string> client-id;
+    // The app ships its own Client ID: nobody is asked to register one (Settings hides the field).
+    in property <bool> bundled-client-id;
     // The login steps, opened from the prompt above the page while nothing is followed and no login is set.
     in-out property <bool> steps;
 
