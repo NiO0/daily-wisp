@@ -6,6 +6,9 @@
 pub enum Platform {
     YouTube,
     Twitch,
+    /// Odysee, PeerTube and Vimeo channels, read through their RSS feeds (`rss`). They show on the YouTube
+    /// page; a channel's id is its feed URL.
+    Rss,
 }
 
 impl Platform {
@@ -13,6 +16,7 @@ impl Platform {
         match self {
             Platform::YouTube => "youtube",
             Platform::Twitch => "twitch",
+            Platform::Rss => "rss",
         }
     }
 
@@ -20,6 +24,7 @@ impl Platform {
         match s {
             "youtube" => Some(Platform::YouTube),
             "twitch" => Some(Platform::Twitch),
+            "rss" => Some(Platform::Rss),
             _ => None,
         }
     }

@@ -1,5 +1,6 @@
-// "Add channel" for YouTube: paste a channel link, @handle or video link and the app follows that channel.
-// Shown under the feed's toolbar and on the first-run page. Rust: src/feed_view.rs looks it up with yt-dlp.
+// "Add channel" for the YouTube page: paste a channel link, @handle or video link (YouTube, Odysee, PeerTube or
+// Vimeo) and the app follows that channel. Shown under the feed's toolbar and on the first-run page. Rust:
+// src/feed_view.rs looks it up (yt-dlp for YouTube, the channel's RSS feed for the others).
 import { Theme, Tok } from "tokens.slint";
 import { TextField } from "common.slint";
 import { AccentButton, GhostButton } from "import.slint";
@@ -27,7 +28,7 @@ export component AddChannelBar inherits VerticalLayout {
         TextField {
             horizontal-stretch: 1;
             text <=> YtAdd.text;
-            placeholder: "Channel link, @handle, or a link to one of its videos";
+            placeholder: "Channel or video link (YouTube, Odysee, PeerTube, Vimeo), or @handle";
             accepted(t) => { YtAdd.submit(t); }
         }
         AccentButton {

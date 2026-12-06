@@ -5,13 +5,14 @@
 
 use std::ffi::OsString;
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use crate::model::{Item, ItemKind, Platform};
 use crate::twitch::LiveStream;
-use crate::youtube;
+use crate::{rss, youtube};
 
 /// Field separator in yt-dlp's output. Titles contain `|` and tabs; they never contain this.
 const SEP: char = '\u{1f}';
@@ -186,6 +187,39 @@ pub fn resolve_channel(input: &str) -> Result<(String, String), String> {
     })
 }
 
+/// Arguments that print the channel and uploader pages behind an Odysee, PeerTube or Vimeo video (or the first
+/// video of a channel page). Not flat: those sites' listings carry neither.
+pub fn channel_page_args(url: &str) -> Vec<String> {
+    vec![
+        "--no-warnings".into(),
+        "--ignore-config".into(),
+        "--skip-download".into(),
+        "--playlist-items".into(),
+        "1".into(),
+        "--print".into(),
+        format!("%(channel_url)s{SEP}%(uploader_url)s"),
+        url.into(),
+    ]
+}
+
+/// The channel page from `channel_page_args` output. A Vimeo "channel" is a curated collection, so there the
+/// uploader (the person) comes first; elsewhere the channel does (a PeerTube account has several).
+pub fn parse_channel_page(stdout: &str, site: rss::Site) -> Option<String> {
+    let line = stdout.lines().find(|l| l.contains(SEP))?;
+    let (channel, uploader) = line.split_once(SEP)?;
+    let (first, second) = if site == rss::Site::Vimeo { (uploader, channel) } else { (channel, uploader) };
+    [first, second].into_iter().map(str::trim).find(|u| u.starts_with("https://")).map(str::to_string)
+}
+
+/// The channel page behind a video on Odysee, PeerTube or Vimeo. Blocking, 5–10 s [measured 6 Dec 2026].
+pub fn channel_page(url: &str, site: rss::Site) -> Result<String, String> {
+    match run(&channel_page_args(url)) {
+        Ok(out) => parse_channel_page(&out, site).ok_or_else(|| format!("Couldn't find the channel of that {} video.", site.name())),
+        Err(e) if e.contains("isn't installed") => Err(e),
+        Err(_) => Err(format!("Couldn't open that {} link. Check it and try again.", site.name())),
+    }
+}
+
 /// A past broadcast from a Twitch channel's Videos page, read without a Twitch login.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TwitchVod {
@@ -311,11 +345,22 @@ pub fn twitch_channel(login: &str, count: u32) -> Result<(Option<LiveStream>, Ve
 /// What yt-dlp says when it was installed with pip and so cannot update itself.
 const PIP_INSTALL: &str = "installed yt-dlp with pip";
 
-/// Updates yt-dlp, which breaks when YouTube changes (handover 9). The standalone build updates itself
-/// (`-U`). A pip install refuses that, so it is updated with pip through the `py` launcher (`python` on
-/// PATH can be the Microsoft Store stub), with the `default` extras: they include yt-dlp-ejs, the
-/// challenge solver scripts. Blocking (up to a minute); call it off the UI thread. Returns what was done.
+/// Updates yt-dlp, which breaks when YouTube changes (handover 9). The app's own folder build is replaced
+/// by GitHub's latest release (`install_own`), and fetched when the app has none yet. Without it (another
+/// system, or GitHub out of reach before the first download), the yt-dlp found otherwise is updated: the
+/// standalone build updates itself (`-U`); a pip install refuses that, so it is updated with pip through
+/// the `py` launcher (`python` on PATH can be the Microsoft Store stub), with the `default` extras: they
+/// include yt-dlp-ejs, the challenge solver scripts. Blocking (up to a few minutes for a download); call
+/// it off the UI thread. Returns what was done.
 pub fn update() -> Result<String, String> {
+    #[cfg(feature = "http")]
+    if OWN_DIR.get().is_some() && folder_asset().is_some() {
+        match install_own() {
+            Ok(release) => return Ok(format!("folder build {release}")),
+            Err(e) if own_ytdlp().is_some() => return Err(e),
+            Err(e) => eprintln!("Couldn't get yt-dlp's folder build, updating the installed yt-dlp instead: {e}"),
+        }
+    }
     match run(&["-U".into()]) {
         Ok(out) => Ok(last_line(&out).to_string()),
         Err(e) if e.contains(PIP_INSTALL) => {
@@ -411,19 +456,23 @@ fn spawn_until(program: &str, args: &[&str], cancelled: &dyn Fn() -> bool) -> Re
     Ok(String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned())
 }
 
-/// `program` with `args`, its stdout piped, without a console window.
-/// yt-dlp's executable: PATH first, then where winget puts it (its Links folder, else the package
-/// folder). The app's PATH is the one it started with, so an install made while it runs (Settings, the
-/// setup wizard) is found without a restart.
+/// yt-dlp's executable name.
+const EXE: &str = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+
+/// yt-dlp's executable: the app's own folder build (`install_own`), then PATH, then where winget puts it
+/// (its Links folder, else the package folder). The app's PATH is the one it started with, so an install
+/// made while it runs (Settings, the setup wizard) is found without a restart.
 pub fn find_ytdlp() -> Option<PathBuf> {
-    let exe = if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" };
+    if let Some(own) = own_ytdlp() {
+        return Some(own);
+    }
     let on_path = std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|p| p.is_file()));
+        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(EXE)).find(|p| p.is_file()));
     if on_path.is_some() {
         return on_path;
     }
     let winget = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Microsoft").join("WinGet");
-    let link = winget.join("Links").join(exe);
+    let link = winget.join("Links").join(EXE);
     if link.is_file() {
         return Some(link);
     }
@@ -431,21 +480,191 @@ pub fn find_ytdlp() -> Option<PathBuf> {
         .ok()?
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("yt-dlp.yt-dlp"))
-        .map(|e| e.path().join(exe))
+        .map(|e| e.path().join(EXE))
         .find(|p| p.is_file())
 }
 
-/// PATH with yt-dlp's folder added when it isn't on it, for mpv: its ytdl hook runs `yt-dlp` by name.
-/// None when nothing needs adding.
+/// PATH for mpv, whose ytdl hook runs `yt-dlp` by name, so that it finds the yt-dlp the app uses: the
+/// app's own folder goes first (another yt-dlp on PATH, such as winget's, starts seconds slower), any
+/// other yt-dlp's folder is added at the end when it isn't on PATH. None when nothing needs changing.
 pub fn path_with_ytdlp() -> Option<OsString> {
-    let dir = find_ytdlp()?.parent()?.to_path_buf();
+    let exe = find_ytdlp()?;
+    let dir = exe.parent()?.to_path_buf();
     let path = std::env::var_os("PATH").unwrap_or_default();
-    if std::env::split_paths(&path).any(|d| d == dir) {
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    if own_ytdlp().as_ref() == Some(&exe) {
+        if dirs.first() == Some(&dir) {
+            return None;
+        }
+        return std::env::join_paths(std::iter::once(dir).chain(dirs)).ok();
+    }
+    if dirs.contains(&dir) {
         return None;
     }
-    std::env::join_paths(std::env::split_paths(&path).chain([dir])).ok()
+    std::env::join_paths(dirs.into_iter().chain([dir])).ok()
 }
 
+// The app's own yt-dlp: GitHub's folder build (`yt-dlp_win.zip`). winget's single-file `yt-dlp.exe`
+// unpacks itself into the temp folder on every run, which took 3.2-3.4 s before it did anything; the
+// folder build starts in 0.7 s (4.5 s once, the first time Windows sees its files), and a video lookup
+// (`-J`) took 2.6 s instead of ~5 s [measured 6 Dec 2026]. It can't update itself (`-U`), so the app
+// downloads each new release (`install_own`).
+//
+// Layout: `<dir>\<release>\yt-dlp.exe` (with `_internal\`), and `<dir>\current` naming the release in use.
+// A new release unpacks into its own folder and `current` switches to it with one rename, so a yt-dlp
+// still running from the old folder is never pulled from under it. Old folders are deleted at a later
+// check (`remove_old`), when nothing started before the switch is still running.
+
+static OWN_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// The file in the own folder naming the release in use.
+const CURRENT: &str = "current";
+
+/// Where the app keeps its own yt-dlp. Call once at start-up, before yt-dlp is first used; without it
+/// only a yt-dlp installed some other way is used.
+pub fn set_own_dir(dir: PathBuf) {
+    let _ = OWN_DIR.set(dir);
+}
+
+/// The release asset with yt-dlp's folder build for this system. Windows only, where the app is tested.
+fn folder_asset() -> Option<&'static str> {
+    if !cfg!(windows) {
+        return None;
+    }
+    match std::env::consts::ARCH {
+        "x86_64" => Some("yt-dlp_win.zip"),
+        "aarch64" => Some("yt-dlp_win_arm64.zip"),
+        "x86" => Some("yt-dlp_win_x86.zip"),
+        _ => None,
+    }
+}
+
+/// A release name that is safe as a folder name. yt-dlp's are dates such as `2026.12.06`.
+fn valid_release(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 40
+        && !name.starts_with('.')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+}
+
+/// The release that GitHub's "latest release" link redirected to (`…/releases/tag/<release>`).
+fn release_from_url(url: &str) -> Option<&str> {
+    let name = url.split_once("/releases/tag/")?.1.split(['/', '?', '#']).next()?;
+    valid_release(name).then_some(name)
+}
+
+fn current_release(dir: &Path) -> Option<String> {
+    let name = std::fs::read_to_string(dir.join(CURRENT)).ok()?.trim().to_string();
+    valid_release(&name).then_some(name)
+}
+
+/// The app's own yt-dlp, when it has one.
+fn own_ytdlp() -> Option<PathBuf> {
+    let dir = OWN_DIR.get()?;
+    let exe = dir.join(current_release(dir)?).join(EXE);
+    exe.is_file().then_some(exe)
+}
+
+/// Whether the app should download its own yt-dlp now: it has none yet, and there is one for this system.
+pub fn own_missing() -> bool {
+    OWN_DIR.get().is_some() && folder_asset().is_some() && own_ytdlp().is_none()
+}
+
+/// GitHub's link to yt-dlp's newest release; it redirects to the release's page.
+#[cfg(feature = "http")]
+const LATEST: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest";
+/// The folder build's zip is about 23 MB.
+#[cfg(feature = "http")]
+const MAX_ZIP: u64 = 100 << 20;
+/// Enough for the zip at about 40 KB/s.
+#[cfg(feature = "http")]
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
+/// An install lock older than this was left by an app that crashed or was closed mid-download.
+#[cfg(feature = "http")]
+const STALE_LOCK: Duration = Duration::from_secs(900);
+
+/// Gets the latest release of yt-dlp's folder build into the app's own folder, unless it is there already,
+/// and switches to it once it starts. Blocking (a ~23 MB download); call it off the UI thread. Returns the
+/// release in use.
+#[cfg(feature = "http")]
+pub fn install_own() -> Result<String, String> {
+    let dir = OWN_DIR.get().ok_or("the app has no folder for yt-dlp")?;
+    let asset = folder_asset().ok_or("yt-dlp has no folder build for this system")?;
+    std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
+    // Both editions of the app can start at once and share this folder: one installs, the other leaves it.
+    let lock = dir.join("install.lock");
+    let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().unwrap_or_default() > STALE_LOCK);
+    if stale {
+        let _ = std::fs::remove_file(&lock);
+    }
+    std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).map_err(|_| "another copy of the app is installing yt-dlp")?;
+    let result = install_locked(dir, asset);
+    let _ = std::fs::remove_file(&lock);
+    result
+}
+
+#[cfg(feature = "http")]
+fn install_locked(dir: &Path, asset: &str) -> Result<String, String> {
+    remove_old(dir);
+    let http = crate::http::HttpFetcher::with_timeout(DOWNLOAD_TIMEOUT);
+    let page = http.final_url(LATEST).map_err(|e| format!("couldn't reach GitHub: {e}"))?;
+    let release = release_from_url(&page).ok_or_else(|| format!("unexpected release link: {page}"))?.to_string();
+    let folder = dir.join(&release);
+    if current_release(dir).as_deref() == Some(release.as_str()) && folder.join(EXE).is_file() {
+        return Ok(release);
+    }
+    let url = format!("https://github.com/yt-dlp/yt-dlp/releases/download/{release}/{asset}");
+    let zip = http.get_bytes(&url, MAX_ZIP).map_err(|e| format!("couldn't download yt-dlp {release}: {e}"))?;
+    // Not `current` yet, so a half-unpacked folder is never used; `remove_old` clears it next time.
+    // The zip crate checks each file's checksum and refuses names that would leave the folder.
+    zip::ZipArchive::new(std::io::Cursor::new(zip))
+        .and_then(|mut z| z.extract(&folder))
+        .map_err(|e| format!("couldn't unpack yt-dlp {release}: {e}"))?;
+    // Windows' virus check reads every new file on the first start (4.5 s once [measured]): this pays it
+    // instead of the first video. A copy that doesn't start is not switched to.
+    let mut first = Command::new(folder.join(EXE));
+    first.arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    hide_window(&mut first);
+    match first.status() {
+        Ok(s) if s.success() => {}
+        Ok(s) => return Err(format!("yt-dlp {release} doesn't start ({s})")),
+        Err(e) => return Err(format!("yt-dlp {release} doesn't start: {e}")),
+    }
+    let tmp = dir.join(format!("{CURRENT}.tmp"));
+    std::fs::write(&tmp, &release)
+        .and_then(|()| std::fs::rename(&tmp, dir.join(CURRENT)))
+        .map_err(|e| format!("couldn't switch to yt-dlp {release}: {e}"))?;
+    Ok(release)
+}
+
+/// Deletes release folders other than the one in use. It runs before a switch, never after, so a folder
+/// goes only at the check after the one that replaced it (the next start): by then nothing started from
+/// it is still running. A folder that can't be deleted stays for next time.
+#[cfg(feature = "http")]
+fn remove_old(dir: &Path) {
+    let keep = current_release(dir);
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if e.path().is_dir() && keep.as_deref() != Some(name.as_str()) {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
+
+/// Starts `cmd` without a console window (Windows).
+fn hide_window(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
+}
+
+/// `program` with `args`, its stdout piped, without a console window.
 fn command(program: &str, args: &[&str]) -> Command {
     let exe: OsString = match program {
         "yt-dlp" => find_ytdlp().map_or_else(|| program.into(), PathBuf::into_os_string),
@@ -453,12 +672,7 @@ fn command(program: &str, args: &[&str]) -> Command {
     };
     let mut cmd = Command::new(exe);
     cmd.args(args).stdin(Stdio::null()).stdout(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    hide_window(&mut cmd);
     cmd
 }
 
@@ -566,7 +780,61 @@ mod tests {
     }
 
     #[test]
+    fn channel_pages_of_other_sites() {
+        let line = |a: &str, b: &str| format!("{a}{SEP}{b}");
+        // Seen 6 Dec 2026 for a Vimeo Staff Pick, a framatube.org video and an Odysee video.
+        let vimeo = line("https://vimeo.com/channels/staffpicks", "https://vimeo.com/user223755871");
+        assert_eq!(parse_channel_page(&vimeo, rss::Site::Vimeo).as_deref(), Some("https://vimeo.com/user223755871"));
+        let pt = line("https://framatube.org/video-channels/interviews", "https://framatube.org/accounts/framasoft");
+        assert_eq!(parse_channel_page(&pt, rss::Site::PeerTube).as_deref(), Some("https://framatube.org/video-channels/interviews"));
+        let odysee = line("https://odysee.com/@Odysee:80d2590ad04e36fb1d077a9b9e3a8bba76defdf8", "NA");
+        assert_eq!(parse_channel_page(&odysee, rss::Site::Odysee).as_deref(), Some("https://odysee.com/@Odysee:80d2590ad04e36fb1d077a9b9e3a8bba76defdf8"));
+        assert_eq!(parse_channel_page(&line("NA", "NA"), rss::Site::Odysee), None);
+        assert_eq!(channel_page_args("https://x").last().unwrap(), "https://x");
+    }
+
+    #[test]
     fn query_stays_one_argument() {
         let args = search_args("-rm rf; \"x\"", 24);
         assert_eq!(args.last().unwrap(), "ytsearch24:-rm rf; \"x\"");
-    }}
+    }
+
+    #[test]
+    fn reads_the_release_from_githubs_redirect() {
+        assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06"), Some("2026.12.06"));
+        assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/2026.12.06/?x=1"), Some("2026.12.06"));
+        // Not redirected (GitHub changed), or a name that isn't a plain folder name.
+        assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/latest"), None);
+        assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/..%5Cx"), None);
+        assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/.."), None);
+        assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/"), None);
+        assert!(valid_release("2026.12.06") && valid_release("2026.12.06.232141") && !valid_release("a\\b") && !valid_release("a b"));
+    }
+
+    /// Live network test, downloads ~23 MB:
+    /// `cargo test -p daily-wisp-core -- --ignored live_install_own --nocapture` (Windows).
+    #[test]
+    #[ignore]
+    fn live_install_own() {
+        let dir = std::env::temp_dir().join(format!("daily-wisp-ytdlp-test-{}", std::process::id()));
+        set_own_dir(dir.clone());
+        assert!(own_missing());
+        let t = std::time::Instant::now();
+        let release = install_own().unwrap();
+        eprintln!("installed {release} in {:?}", t.elapsed());
+        assert!(!own_missing());
+        assert_eq!(find_ytdlp(), Some(dir.join(&release).join(EXE)));
+        let path = path_with_ytdlp().expect("own folder first on mpv's PATH");
+        assert_eq!(std::env::split_paths(&path).next(), Some(dir.join(&release)));
+        // Already current: no second download.
+        let t = std::time::Instant::now();
+        assert_eq!(install_own().unwrap(), release);
+        eprintln!("second check in {:?}", t.elapsed());
+        for _ in 0..3 {
+            let t = std::time::Instant::now();
+            assert!(run(&["--version".into()]).unwrap().trim() == release);
+            eprintln!("--version in {:?}", t.elapsed());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

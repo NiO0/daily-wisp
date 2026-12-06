@@ -22,6 +22,9 @@ raw-window-handle = "0.6"
 time = { version = "0.3.36", features = ["local-offset"] }
 # System file dialog for the subscriptions import.
 rfd = { version = "0.15", default-features = false }
+# Shrinks Odysee, PeerTube and Vimeo thumbnails to card size and turns WebP into JPEG (src/thumb_view.rs). The
+# version Slint already builds; its decoder gains WebP too.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 # The native child window mpv draws into (src/video_surface.rs), and the job object that ends mpv with the app (src/job.rs).
 [target.'cfg(windows)'.dependencies]

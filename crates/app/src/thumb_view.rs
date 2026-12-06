@@ -6,7 +6,7 @@
 //! screen now wins over what scrolled past). When a file lands, the UI thread decodes it and bumps
 //! `version`, which makes every existing card ask again.
 //!
-//! An id is a YouTube video id or an image URL (Twitch). A URL ending in `#<anything>` is a live preview:
+//! An id is a YouTube video id or an image URL (Twitch, Odysee, PeerTube, Vimeo; see `fit` for the last three). A URL ending in `#<anything>` is a live preview:
 //! its file is refetched once older than `LIVE_MAX_AGE`, and the page changes the part after `#` to make
 //! the cards ask again.
 //!
@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -68,7 +68,11 @@ pub fn install(ui: &MainWindow, cache_dir: PathBuf) {
             };
             let fetched = match id.split_once('#') {
                 Some((url, _)) => cache.fetch_url(url, Some(LIVE_MAX_AGE)),
-                None if id.starts_with("https://") => cache.fetch_url(&id, None),
+                None if id.starts_with("https://") => cache.fetch_url(&id, None).inspect(|p| {
+                    if let Err(e) = fit(p) {
+                        eprintln!("thumbnail {id}: {e}");
+                    }
+                }),
                 None => cache.fetch(&id),
             };
             let path = fetched.map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
@@ -108,6 +112,52 @@ pub fn install(ui: &MainWindow, cache_dir: PathBuf) {
             }
         }
     });
+}
+
+/// Largest side kept for images from other sites. Cards are about 320 px wide and avatars 44 px, so this leaves
+/// room for a 150% display.
+const MAX_SIDE: u32 = 480;
+
+/// Makes a downloaded image one the cards can show cheaply. Slint reads a `.jpg` file as JPEG and has no WebP
+/// (Odysee's thumbnails), and PeerTube's thumbnails are 1400 px squares, 7.5 MB each once decoded. Such a file
+/// is replaced, once, by a JPEG of at most `MAX_SIDE`; a small JPEG (YouTube, Twitch, Vimeo) only has its
+/// header read.
+fn fit(path: &Path) -> Result<(), String> {
+    use image::{ImageFormat, ImageReader};
+    let open = || ImageReader::open(path).and_then(ImageReader::with_guessed_format).map_err(|e| e.to_string());
+    let reader = open()?;
+    let jpeg = reader.format() == Some(ImageFormat::Jpeg);
+    let (w, h) = reader.into_dimensions().map_err(|e| e.to_string())?;
+    if jpeg && w.max(h) <= MAX_SIDE {
+        return Ok(());
+    }
+    let img = open()?.decode().map_err(|e| e.to_string())?;
+    let img = if w.max(h) > MAX_SIDE { img.thumbnail(MAX_SIDE, MAX_SIDE) } else { img };
+    let rgb = on_white(img);
+    let tmp = path.with_extension("fit");
+    let write = || -> Result<(), String> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp).map_err(|e| e.to_string())?);
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 85).encode_image(&rgb).map_err(|e| e.to_string())?;
+        std::io::Write::flush(&mut out).map_err(|e| e.to_string())
+    };
+    let written = write().and_then(|()| std::fs::rename(&tmp, path).map_err(|e| e.to_string()));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// The image without transparency (JPEG has none): see-through parts of a PNG logo become white.
+fn on_white(img: image::DynamicImage) -> image::RgbImage {
+    if !img.color().has_alpha() {
+        return img.to_rgb8();
+    }
+    let rgba = img.to_rgba8();
+    image::RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0;
+        let mix = |c: u8| ((u16::from(c) * u16::from(a) + 255 * (255 - u16::from(a))) / 255) as u8;
+        image::Rgb([mix(r), mix(g), mix(b)])
+    })
 }
 
 impl Loader {
@@ -166,6 +216,32 @@ mod tests {
             pending: HashSet::new(),
             failed: HashSet::new(),
         }
+    }
+
+    #[test]
+    fn big_or_odd_images_become_small_jpegs() {
+        let dir = std::env::temp_dir().join(format!("mf-fit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A wide PNG with a see-through half, saved under the cache's `.jpg` name as other sites' files are.
+        let big = dir.join("u-big.jpg");
+        let png = image::RgbaImage::from_fn(1000, 500, |x, _| image::Rgba([0, 0, 0, if x < 500 { 255 } else { 0 }]));
+        png.save_with_format(&big, image::ImageFormat::Png).unwrap();
+        fit(&big).unwrap();
+        let r = image::ImageReader::open(&big).unwrap().with_guessed_format().unwrap();
+        assert_eq!(r.format(), Some(image::ImageFormat::Jpeg));
+        let img = r.decode().unwrap().to_rgb8();
+        assert_eq!(img.dimensions(), (MAX_SIDE, MAX_SIDE / 2));
+        assert!(img.get_pixel(10, 10).0[0] < 30 && img.get_pixel(470, 10).0[0] > 225, "transparent turns white");
+        // Slint can load the result by its name.
+        assert!(Image::load_from_path(&big).is_ok());
+
+        // A small JPEG stays as it is.
+        let small = dir.join("u-small.jpg");
+        image::RgbImage::new(320, 180).save_with_format(&small, image::ImageFormat::Jpeg).unwrap();
+        let before = std::fs::read(&small).unwrap();
+        fit(&small).unwrap();
+        assert_eq!(std::fs::read(&small).unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One `version` bump and the render pass after it: every card on screen asks once.

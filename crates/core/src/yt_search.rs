@@ -41,12 +41,15 @@ pub enum Length {
     Long,
 }
 
+/// Sort order. The values are part of the cache key ([`Filters::key`]), so they stay fixed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {
     #[default]
-    Relevance,
-    Date,
-    Views,
+    Relevance = 0,
+    // 1 was "upload date": YouTube dropped sorting by date in January 2026 and ignores the parameter
+    // (checked 6 Dec 2026: same results as Relevance). Its old cache rows never match a key again.
+    /// YouTube's "Popularity" (the old view-count sort, `Order::Views`): a ranking, not a strict view count.
+    Popular = 2,
 }
 
 /// The basic filters. Results are always videos.
@@ -75,8 +78,7 @@ impl Filters {
                 _ => Length::Any,
             },
             sort: match sort {
-                1 => Sort::Date,
-                2 => Sort::Views,
+                1 => Sort::Popular,
                 _ => Sort::Relevance,
             },
         }
@@ -103,8 +105,7 @@ impl Filters {
         };
         let sort = match self.sort {
             Sort::Relevance => None,
-            Sort::Date => Some(Order::Date),
-            Sort::Views => Some(Order::Views),
+            Sort::Popular => Some(Order::Views),
         };
         SearchFilter::new().item_type(ItemType::Video).date_opt(date).length_opt(length).sort_opt(sort)
     }
@@ -223,9 +224,12 @@ mod tests {
     fn filter_keys_differ() {
         let a = Filters::default();
         let b = Filters::from_indices(2, 3, 1);
-        assert_eq!(b, Filters { uploaded: Uploaded::Week, length: Length::Long, sort: Sort::Date });
+        assert_eq!(b, Filters { uploaded: Uploaded::Week, length: Length::Long, sort: Sort::Popular });
         assert_ne!(a.key(), b.key());
         assert_eq!(Filters::from_indices(9, -1, 7), a);
+        // Popular keeps the view-count sort's key; the dropped date sort's key ("s1") is never made again.
+        assert_eq!(Filters::from_indices(0, 0, 1).key(), "u0l0s2");
+        assert_eq!(Filters::from_indices(0, 0, 2).sort, Sort::Relevance);
     }
 
     /// Live network test: `cargo test -p daily-wisp-core --features rustypipe -- --ignored live_search`.
