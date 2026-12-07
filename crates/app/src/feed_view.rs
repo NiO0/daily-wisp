@@ -12,6 +12,10 @@
 //! edition, through RustyPipe (core `yt_search`, on its Tokio runtime). Its results replace the feed in the
 //! grid until the query is cleared. RustyPipe searches come in pages (the first fills the grid, more load on
 //! scroll) and the first page is cached in SQLite (core `search_cache`, stale-while-revalidate).
+//!
+//! While you type, the grid shows local matches: videos from earlier searches and the followed channels'
+//! YouTube videos (core `search_cache::search_saved`, a few ms). Typing sends nothing to YouTube; Enter does,
+//! and the local matches hold the grid until YouTube's results replace them.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -36,6 +40,8 @@ use crate::{ChannelRowData, FeedCardData, FeedRow, MainWindow, YtAdd, YtFeed};
 const PAGE: u32 = 60;
 /// Results per YouTube search: a multiple of 2, 3 and 4 so the last row is full at common widths.
 const SEARCH_COUNT: u32 = 24;
+/// Local matches shown while typing (also a multiple of 2, 3 and 4).
+const LOCAL_COUNT: usize = 48;
 /// The newest videos resolved ahead when the grid shows its top.
 const PREFETCH_TOP: usize = 8;
 /// YouTube caches each feed for 15 minutes, so Refresh skips channels checked more recently.
@@ -89,7 +95,9 @@ pub enum SearchBackend {
 struct Search {
     query: String,
     results: Vec<SearchResult>,
-    /// Set when the first page failed and nothing is shown.
+    /// The results are local matches (typing, or Enter until YouTube answers), not YouTube's.
+    local: bool,
+    /// Set when the first page failed: shown alone when the grid is empty, next to local matches otherwise.
     error: Option<String>,
     /// A page is on its way.
     loading: bool,
@@ -105,6 +113,26 @@ struct Search {
     first_ms: Option<u128>,
     /// Time until YouTube's answer replaced cached results.
     updated_ms: Option<u128>,
+}
+
+impl Search {
+    /// Nothing shown yet, nothing on its way.
+    fn new(query: &str, key: String) -> Self {
+        Search {
+            query: query.to_string(),
+            results: Vec::new(),
+            local: false,
+            error: None,
+            loading: false,
+            revalidating: false,
+            cached: false,
+            next: None,
+            key,
+            started: Instant::now(),
+            first_ms: None,
+            updated_ms: None,
+        }
+    }
 }
 
 pub struct FeedView {
@@ -145,6 +173,7 @@ pub fn install(
         let _ = search_cache::prune(&store, unix_now(), expiry.max_age_secs);
         yt_search::warm();
     }
+    let _ = search_cache::trim_saved(&store, search_cache::MAX_VIDEOS);
     let rows = Rc::new(VecModel::<FeedRow>::default());
     let g = ui.global::<YtFeed>();
     g.set_rows(ModelRc::from(rows.clone()));
@@ -217,6 +246,14 @@ pub fn install(
         move |text| {
             if let Some(v) = v.upgrade() {
                 v.borrow_mut().start_search(text.trim());
+            }
+        }
+    });
+    g.on_typed({
+        let v = Rc::downgrade(&view);
+        move |text| {
+            if let Some(v) = v.upgrade() {
+                v.borrow_mut().show_local(text.trim());
             }
         }
     });
@@ -608,24 +645,13 @@ impl FeedView {
             return;
         }
         let key = search_cache::key(query, &self.filters.key());
-        // The same search is already on screen or on its way: no new request.
-        if self.search.as_ref().is_some_and(|s| s.key == key && s.error.is_none()) {
+        // The same YouTube search is already on screen or on its way: no new request. (Local matches shown
+        // while typing are not one: Enter asks YouTube.)
+        if self.search.as_ref().is_some_and(|s| s.key == key && s.error.is_none() && (!s.local || s.loading)) {
             return;
         }
         self.search_gen += 1;
-        let mut search = Search {
-            query: query.to_string(),
-            results: Vec::new(),
-            error: None,
-            loading: true,
-            revalidating: false,
-            cached: false,
-            next: None,
-            key,
-            started: Instant::now(),
-            first_ms: None,
-            updated_ms: None,
-        };
+        let mut search = Search { loading: true, ..Search::new(query, key) };
         if self.backend == SearchBackend::RustyPipe {
             if let Ok(Some(hit)) = search_cache::get(&self.store, &search.key) {
                 if let Some(fresh) = self.expiry.freshness(hit.fetched_at, unix_now()) {
@@ -645,13 +671,52 @@ impl FeedView {
                 }
             }
         }
+        if !search.cached {
+            // Until YouTube answers, local matches hold the grid: the ones typing showed, or new ones.
+            search.results = match &self.search {
+                Some(s) if s.local && s.query == query => s.results.clone(),
+                _ => self.local_matches(query),
+            };
+            search.local = true;
+        }
         let fetch = search.loading;
+        // The grid already shows these cards (typing found them): leave it, so nothing flashes.
+        let same = self.search.as_ref().is_some_and(|s| s.results == search.results);
         self.search = Some(search);
-        self.regroup();
+        if !same {
+            self.regroup();
+        }
         self.publish_header();
         if fetch {
             self.fetch_page(true, None);
         }
+    }
+
+    /// As the pill is typed in: local matches take the grid at once. Nothing goes to YouTube until Enter, and
+    /// a YouTube search still on its way is dropped, since the words changed.
+    fn show_local(&mut self, text: &str) {
+        // Emptied: `search("")` goes back to the feed. The same words as the search shown (a space typed
+        // after them): leave it.
+        if text.is_empty() || self.search.as_ref().is_some_and(|s| s.query == text) {
+            return;
+        }
+        self.search_gen += 1;
+        let results = self.local_matches(text);
+        let same = self.search.as_ref().is_some_and(|s| s.results == results);
+        self.search = Some(Search { results, local: true, ..Search::new(text, search_cache::key(text, &self.filters.key())) });
+        // Not `regroup`: it resolves the top videos ahead, which every keystroke would start again.
+        if !same {
+            self.rows.set_vec(self.build_rows(0));
+        }
+        self.publish_header();
+    }
+
+    /// Local matches for `query`, timed on stderr like the YouTube searches.
+    fn local_matches(&self, query: &str) -> Vec<SearchResult> {
+        let start = Instant::now();
+        let found = search_cache::search_saved(&self.store, query, LOCAL_COUNT).unwrap_or_default();
+        eprintln!("yt search “{query}”: {} local matches in {:.1} ms", found.len(), start.elapsed().as_secs_f64() * 1000.0);
+        found
     }
 
     /// Asks for a page of the current search off the UI thread; `search-finished` picks it up.
@@ -686,8 +751,12 @@ impl FeedView {
     fn finish_search(&mut self, generation: i32) {
         let msgs: Vec<SearchMsg> = std::mem::take(&mut *self.search_inbox.lock().unwrap_or_else(|e| e.into_inner()));
         for (g, first, result) in msgs {
-            // Stale (a newer search started) or the user went back to the feed meanwhile.
+            // Stale (a newer search started) or the user went back to the feed meanwhile. Its cards are still
+            // kept for searching as you type.
             if g != generation || g != self.search_gen {
+                if let Ok(page) = &result {
+                    let _ = search_cache::remember(&self.store, &page.results, unix_now());
+                }
                 continue;
             }
             self.take_page(first, result);
@@ -704,8 +773,9 @@ impl FeedView {
             Ok(page) => page,
             Err(e) => {
                 eprintln!("yt search “{}” ({backend:?}): failed after {} ms: {e}", search.query, search.started.elapsed().as_millis());
-                // Cached or earlier pages stay on screen; the error only shows when there is nothing.
-                if search.results.is_empty() {
+                // Cached or earlier pages stay on screen; the error only shows when there is nothing, or as a
+                // note next to local matches.
+                if search.results.is_empty() || search.local {
                     search.error = Some(e);
                 }
                 self.publish_header();
@@ -721,6 +791,8 @@ impl FeedView {
             page.took.as_millis(),
             total_ms
         );
+        // Every card YouTube sent becomes searchable while typing.
+        let _ = search_cache::remember(&self.store, &page.results, unix_now());
         let mut regroup = false;
         let mut append_from = None;
         if first {
@@ -731,6 +803,7 @@ impl FeedView {
             let same = was_revalidating && search.results == page.results;
             search.next = page.next;
             search.cached = false;
+            search.local = false;
             search.error = None;
             if was_revalidating {
                 search.updated_ms = Some(total_ms);
@@ -1022,6 +1095,15 @@ impl FeedView {
 
         g.set_results(self.search.is_some());
         let (label, title, body) = match &self.search {
+            Some(Search { query, results, local: true, loading, error, .. }) if !results.is_empty() => {
+                let found = if results.len() == 1 { "1 local match".to_string() } else { format!("{} local matches", results.len()) };
+                let then = match (loading, error) {
+                    (true, _) => "searching YouTube…",
+                    (false, Some(_)) => "couldn’t reach YouTube, Enter tries again",
+                    (false, None) => "Enter searches YouTube",
+                };
+                (format!("{found} for “{query}” · {then}"), String::new(), String::new())
+            }
             Some(Search { query, error: Some(e), .. }) => (
                 format!("Search for “{query}” failed"),
                 "Couldn’t search YouTube".to_string(),
@@ -1031,6 +1113,12 @@ impl FeedView {
                 format!("Searching YouTube for “{query}”…"),
                 "Searching YouTube…".to_string(),
                 if self.backend == SearchBackend::YtDlp { "This takes a few seconds." } else { "" }.to_string(),
+            ),
+            // Typed, nothing local matches, YouTube not asked yet.
+            Some(Search { query, local: true, .. }) => (
+                format!("No local matches for “{query}”"),
+                "Press Enter to search YouTube".to_string(),
+                "Videos from your feed and earlier searches show up here as you type.".to_string(),
             ),
             Some(Search { query, results, .. }) if results.is_empty() => (
                 format!("No videos on YouTube for “{query}”"),
