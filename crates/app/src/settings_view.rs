@@ -233,10 +233,16 @@ impl ModuleSwitches {
                     (false, true) if i < 2 => "Hidden. It stops checking for new videos after a restart.",
                     _ => "",
                 };
+                // The media edition has no home page, so its feed rows leave out the home lists.
+                let sub = match i {
+                    0 if media => "Page: your channels and YouTube search",
+                    1 if media => "Page: who’s live and past broadcasts",
+                    _ => *sub,
+                };
                 ModuleRow {
                     index: i as i32,
                     name: (*name).into(),
-                    sub: (*sub).into(),
+                    sub: sub.into(),
                     on,
                     rule: self.rule_summary(i).into(),
                     note: note.into(),
@@ -374,6 +380,18 @@ impl ModuleSwitches {
 /// feeds' data goes with Remove channel and Log out; tasks are core.
 const DELETABLE: [usize; 6] = [2, 3, 4, 5, 6, 7];
 const DIARY: usize = 6;
+const MUSIC: usize = 7;
+
+/// The Data card's rows for this edition. The media edition shares the database with the full app but loads
+/// none of the planner modules, so it offers only Music: the rest is not its data to delete.
+fn deletable(media: bool) -> &'static [usize] {
+    const MEDIA: [usize; 1] = [MUSIC];
+    if media {
+        &MEDIA
+    } else {
+        &DELETABLE
+    }
+}
 
 /// What "Export everything" writes: (file name, table prefix).
 const EXPORT: [(&str, &str); 8] = [
@@ -391,14 +409,15 @@ const EXPORT: [(&str, &str); 8] = [
 pub fn install_data(ui: &MainWindow, store: Rc<Store>, today: &Rc<crate::day::Today>) {
     let g = ui.global::<DataSettings>();
     g.set_location(crate::data_dir().display().to_string().into());
-    let names: Vec<SharedString> = DELETABLE.iter().map(|&i| MODULES[i].1.into()).collect();
+    let rows = deletable(ui.global::<Modules>().get_media_only());
+    let names: Vec<SharedString> = rows.iter().map(|&i| MODULES[i].1.into()).collect();
     g.set_modules(ModelRc::new(VecModel::from(names)));
     g.on_choose({
         let (ui, store) = (ui.as_weak(), store.clone());
         move |i| {
             let Some(ui) = ui.upgrade() else { return };
             let g = ui.global::<DataSettings>();
-            let Some(&m) = usize::try_from(i).ok().and_then(|i| DELETABLE.get(i)) else { return };
+            let Some(&m) = usize::try_from(i).ok().and_then(|i| rows.get(i)) else { return };
             let rows = data::count(&store, MODULES[m].0).unwrap_or(0);
             g.set_chosen(i);
             g.set_confirming(false);
@@ -415,7 +434,7 @@ pub fn install_data(ui: &MainWindow, store: Rc<Store>, today: &Rc<crate::day::To
         move || {
             let Some(ui) = ui.upgrade() else { return };
             let g = ui.global::<DataSettings>();
-            let Some(&m) = usize::try_from(g.get_chosen()).ok().and_then(|i| DELETABLE.get(i)) else { return };
+            let Some(&m) = usize::try_from(g.get_chosen()).ok().and_then(|i| rows.get(i)) else { return };
             g.set_confirming(false);
             g.set_chosen(-1);
             match data::delete(&store, MODULES[m].0) {
@@ -491,9 +510,9 @@ pub fn install_week(ui: &MainWindow, store: Rc<Store>, today: &Rc<crate::day::To
     });
 }
 
-/// The Data card's row for module `id`, or -1.
-pub fn data_row(id: &str) -> i32 {
-    DELETABLE.iter().position(|&i| MODULES[i].0 == id).map_or(-1, |i| i as i32)
+/// The Data card's row for module `id` in this edition, or -1.
+pub fn data_row(id: &str, media: bool) -> i32 {
+    deletable(media).iter().position(|&i| MODULES[i].0 == id).map_or(-1, |i| i as i32)
 }
 
 /// Writes the export and reports it on the card.

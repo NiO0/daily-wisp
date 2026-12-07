@@ -3,15 +3,18 @@
 //! in-memory set.
 //!
 //! YouTube uses the predictable `mqdefault.jpg` (320x180) and Twitch URLs are filled in at 320x180, about
-//! the size of a feed card, so there is no need to fetch a larger image and scale it down.
+//! the size of a feed card, so there is no need to fetch a larger image and scale it down. Odysee, PeerTube
+//! and Vimeo images come at whatever size the uploader chose (PeerTube's: 1400x1400); the app shrinks those
+//! once they are on disk (src/thumb_view.rs).
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::http::HttpFetcher;
 
-/// mqdefault files are 10-30 KB; this only stops a broken response from filling the disk.
-const MAX_THUMB: u64 = 512 * 1024;
+/// mqdefault files are 10-30 KB, other sites' images up to a few hundred; this only stops a broken
+/// response from filling the disk.
+const MAX_THUMB: u64 = 2 * 1024 * 1024;
 
 pub struct ThumbCache {
     dir: PathBuf,

@@ -397,7 +397,9 @@ component AppearanceCard inherits SettingsCard {
 component ModulesCard inherits SettingsCard {
     title: "Modules";
     Text {
-        text: "On = shows in the sidebar. Home widgets follow their schedule. Turning a module off keeps its data.";
+        text: Modules.media-only
+            ? "On = shows in the sidebar. Turning a module off keeps its data."
+            : "On = shows in the sidebar. Home widgets follow their schedule. Turning a module off keeps its data.";
         color: Theme.c.text-tertiary;
         wrap: word-wrap;
     }
@@ -540,7 +542,9 @@ component PerformanceCard inherits SettingsCard {
         title: "Low-memory mode";
         body: AppSettings.restart-needed
             ? "Restart the app to apply."
-            : "Draws without the GPU: about 32 MB instead of 156 MB. Shadows and the task stack look flatter. Applies after a restart.";
+            : Modules.media-only
+                ? "Draws without the GPU: about 32 MB instead of 156 MB. Shadows look flatter. Applies after a restart."
+                : "Draws without the GPU: about 32 MB instead of 156 MB. Shadows and the task stack look flatter. Applies after a restart.";
         on: AppSettings.low-memory;
         toggled => { AppSettings.toggle-low-memory(); }
     }
@@ -643,7 +647,8 @@ export component SettingsPage inherits Rectangle {
                 alignment: start;
                 spacing: Tok.space-l;
                 AppearanceCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
-                WeekCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
+                // The week and holidays only shape the planner's calendars, which the media edition does not have.
+                if !Modules.media-only: WeekCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
                 FeedsCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
                 PerformanceCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
                 DataCard { width: min(720px, root.width - root.left-w - Tok.space-widget-gap); }
@@ -656,7 +661,7 @@ export component SettingsPage inherits Rectangle {
             alignment: start;
             HorizontalLayout { alignment: start; ModulesCard { width: min(720px, root.width); } }
             HorizontalLayout { alignment: start; AppearanceCard { width: min(720px, root.width); } }
-            HorizontalLayout { alignment: start; WeekCard { width: min(720px, root.width); } }
+            if !Modules.media-only: HorizontalLayout { alignment: start; WeekCard { width: min(720px, root.width); } }
             HorizontalLayout { alignment: start; FeedsCard { width: min(640px, root.width); } }
             HorizontalLayout { alignment: start; PerformanceCard { width: min(640px, root.width); } }
             HorizontalLayout { alignment: start; DataCard { width: min(640px, root.width); } }

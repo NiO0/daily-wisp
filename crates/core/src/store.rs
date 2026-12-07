@@ -283,11 +283,26 @@ impl Store {
         cursor: Option<FeedCursor>,
         limit: u32,
     ) -> Result<FeedPage> {
+        self.get_feed_of(&[platform], filter, cursor, limit)
+    }
+
+    /// [`Self::get_feed`] over several platforms in one timeline (the YouTube page also shows RSS channels).
+    pub fn get_feed_of(
+        &self,
+        platforms: &[Platform],
+        filter: &FeedFilter,
+        cursor: Option<FeedCursor>,
+        limit: u32,
+    ) -> Result<FeedPage> {
+        let marks = vec!["?"; platforms.len().max(1)].join(", ");
         let mut sql = format!(
-            "SELECT {ITEM_COLUMNS} FROM feed_items i WHERE i.platform = ?
+            "SELECT {ITEM_COLUMNS} FROM feed_items i WHERE i.platform IN ({marks})
              AND EXISTS (SELECT 1 FROM feed_channels c WHERE c.platform = i.platform AND c.external_id = i.channel_id)"
         );
-        let mut args: Vec<Value> = vec![platform.as_str().to_owned().into()];
+        let mut args: Vec<Value> = platforms.iter().map(|p| p.as_str().to_owned().into()).collect();
+        if args.is_empty() {
+            args.push(Value::Null);
+        }
         if let Some(ch) = &filter.channel_id {
             sql.push_str(" AND i.channel_id = ?");
             args.push(ch.clone().into());

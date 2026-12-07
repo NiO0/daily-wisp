@@ -2,10 +2,12 @@
 //! the setup wizard: mpv plays the videos, yt-dlp finds YouTube's streams.
 //!
 //! mpv is found by `find_mpv`: the path saved with "Locate…", then PATH, then the usual install folders.
-//! yt-dlp by `find_ytdlp`: PATH, then winget's folders. "Install" runs winget for whichever is missing:
-//! `shinchiro.mpv` (installs to `Program Files\MPV Player`, which `find_mpv` looks in; its installer asks
-//! Windows for permission) and `yt-dlp.yt-dlp`. Both are found without a restart. While one is missing,
-//! a light timer looks again every few seconds, so an install made some other way shows up by itself.
+//! yt-dlp by `find_ytdlp`: the app's own copy, then PATH, then winget's folders. "Install" sets up
+//! whichever is missing: mpv with winget (`shinchiro.mpv`, installs to `Program Files\MPV Player`, which
+//! `find_mpv` looks in; its installer asks Windows for permission), yt-dlp by downloading its folder build
+//! into the app's own folder (`ytdlp::install_own`, no permission needed; winget's `yt-dlp.yt-dlp` if that
+//! fails). Both are found without a restart. While one is missing, a light timer looks again every few
+//! seconds, so an install made some other way shows up by itself.
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -93,6 +95,18 @@ fn run_winget((id, name): (&str, &str)) -> Result<(), String> {
     Err(format!("Installing {name} stopped (code {:#x}). {}", out.status.code().unwrap_or(-1) as u32, last_line(&out.stdout)))
 }
 
+/// yt-dlp's folder build from GitHub into the app's own folder: it starts seconds faster than winget's
+/// single-file build. winget's when the download fails.
+fn install_ytdlp() -> Result<(), String> {
+    match daily_wisp_core::ytdlp::install_own() {
+        Ok(_) => Ok(()),
+        Err(e) => {
+            eprintln!("Couldn't download yt-dlp, trying winget: {e}");
+            run_winget(YTDLP)
+        }
+    }
+}
+
 /// The last line of winget's output that says something (it redraws progress bars with `\r`).
 fn last_line(out: &[u8]) -> String {
     String::from_utf8_lossy(out)
@@ -124,13 +138,18 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Timer {
             if find_ytdlp().is_none() {
                 wanted.push(YTDLP);
             }
-            let names: Vec<&str> = wanted.iter().map(|(_, n)| *n).collect();
+            let message = match (wanted.contains(&MPV), wanted.contains(&YTDLP)) {
+                (true, true) => "Installing mpv with winget, then downloading yt-dlp… Windows may ask for permission.",
+                (true, false) => "Installing mpv with winget… Windows may ask for permission.",
+                _ => "Downloading yt-dlp…",
+            };
             g.set_state(INSTALLING);
-            g.set_message(format!("Installing {} with winget… Windows may ask for permission.", names.join(" and ")).into());
+            g.set_message(message.into());
             let weak = weak.clone();
             std::thread::spawn(move || {
                 // Stops at the first failure: its reason is the one to show.
-                let (ok, message) = match wanted.into_iter().try_for_each(run_winget) {
+                let install = |tool: (&'static str, &'static str)| if tool == YTDLP { install_ytdlp() } else { run_winget(tool) };
+                let (ok, message) = match wanted.into_iter().try_for_each(install) {
                     Ok(()) => (true, String::new()),
                     Err(e) => (false, e),
                 };
@@ -154,7 +173,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Timer {
                 } else if g.get_need_mpv() {
                     "winget finished, but mpv.exe wasn’t found. Use Locate… to point to it.".into()
                 } else {
-                    "winget finished, but yt-dlp wasn’t found. Restarting the app may help.".into()
+                    "yt-dlp was installed, but the app can’t find it. Restarting the app may help.".into()
                 };
                 g.set_state(FAILED);
                 g.set_message(text.into());

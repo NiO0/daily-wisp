@@ -166,75 +166,122 @@ component TaskCard {
     }
 }
 
-component OptButton inherits Squishy {
-    in property <string> label;
-    in property <bool> on;
-    in property <color> fg;
-    in property <color> bg;
-    height: 26px;
-    depth: 0.85;
-    border-radius: self.height / 2;
-    background: on ? fg : transparent;
-    border-width: on ? 0 : 1px;
-    border-color: fg.with-alpha(0.35);
-    animate background { duration: Tok.motion-fast; }
-    Text {
-        width: 100%;
-        height: 100%;
-        text: label;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-        font-size: Tok.font-small-size;
-        font-weight: on ? 600 : 400;
-        color: on ? bg : fg;
-    }
-}
-
-// Underlined text field with a placeholder (TextInput has none of its own).
-component Field inherits Rectangle {
+// A text field drawn as the card's own text: no box, no underline, the caret shows where typing goes.
+// The placeholder keeps the full text color (the only one that passes 4.5:1 on every category color,
+// see tokens.json contrast_checks) and reads as a hint by being italic and lighter in weight.
+// The name wraps like a card title (`wrap-only`): it needs room for "Book dentist appointment", yet Enter
+// adds the task instead of starting a new line.
+component DraftField inherits Rectangle {
     in property <string> placeholder;
     in property <color> fg;
     in property <length> font-size: Tok.font-body-size;
     in property <int> font-weight: 400;
     in property <bool> multi-line;
+    in property <bool> wrap-only;
     in property <bool> enabled;
     in-out property <string> text;
+    // The typed text's height at this width, so the name field can grow line by line.
+    out property <length> content-height: input.preferred-height;
     callback accepted();
     public function focus-input() { input.focus(); }
     clip: true;
     Text {
         x: 0;
-        y: 2px;
-        text: root.placeholder;
-        visible: root.text == "" && root.placeholder != "";
-        color: fg.with-alpha(0.55);
-        font-size: root.font-size;
-        font-weight: root.font-weight;
-    }
-    input := TextInput {
-        x: 0;
-        y: 2px;
+        y: 0;
         width: parent.width;
-        height: parent.height - 7px;
-        text <=> root.text;
-        enabled: root.enabled;
-        single-line: !root.multi-line;
-        wrap: root.multi-line ? word-wrap : no-wrap;
-        color: fg;
+        text: root.placeholder;
+        visible: root.text == "";
+        color: root.fg;
         font-size: root.font-size;
-        font-weight: root.font-weight;
-        selection-background-color: fg.with-alpha(0.25);
-        accepted => { root.accepted(); }
+        font-weight: 400;
+        font-italic: true;
+        overflow: elide;
     }
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: fg.with-alpha(input.has-focus ? 1 : 0.3);
-        animate background { duration: Tok.motion-fast; }
+    // Ancestors see a key before the focused input does, so Enter can mean "add" in a wrapping field.
+    // The scope never takes focus itself: Tab goes from name to note, and a click lands in the input.
+    FocusScope {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            if root.wrap-only && e.text == Key.Return {
+                root.accepted();
+                return accept;
+            }
+            reject
+        }
+        input := TextInput {
+            width: parent.width;
+            height: parent.height;
+            text <=> root.text;
+            enabled: root.enabled;
+            single-line: !root.multi-line && !root.wrap-only;
+            wrap: root.multi-line || root.wrap-only ? word-wrap : no-wrap;
+            color: root.fg;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            selection-background-color: root.fg.with-alpha(0.25);
+            selection-foreground-color: root.fg;
+            accepted => { root.accepted(); }
+        }
     }
 }
 
-// Dashed outline with a big plus (Figma 68:79, 68:108); opens in place into a new-task form.
+// One category as a dot of its own text color; the chosen one gets a ring.
+component CatDot inherits Squishy {
+    in property <color> dot;
+    in property <bool> on;
+    width: 22px;
+    height: 22px;
+    depth: 0.8;
+    hover-scale: 1.12;
+    border-radius: self.width / 2;
+    border-width: on ? 1.5px : 0;
+    border-color: dot;
+    Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: self.width / 2;
+        background: root.dot;
+    }
+}
+
+// Priority as the task card's signal bars, one tap target per bar: the short bar is Low, the tall one High.
+// Pointing at a bar previews that level.
+component PrioPick {
+    in property <int> level; // 1 high, 2 medium, 3 low
+    in property <color> fg;
+    in property <bool> enabled;
+    callback pick(int);
+    property <int> preview: ta0.has-hover ? 3 : ta1.has-hover ? 2 : ta2.has-hover ? 1 : 0;
+    width: 24px;
+    height: 22px;
+    for i in 3: Rectangle {
+        x: i * 8px;
+        width: 8px;
+        height: parent.height;
+        Rectangle {
+            x: 2px;
+            width: 4px;
+            height: i == 0 ? 6px : i == 1 ? 10px : 14px;
+            y: parent.height - self.height - 4px;
+            border-radius: 1.5px;
+            background: root.fg.with-alpha(
+                i < 4 - root.level ? 1 : root.preview != 0 && i < 4 - root.preview ? 0.55 : 0.25);
+            animate background { duration: Tok.motion-fast; }
+        }
+    }
+    // Explicit areas (a `for` cannot name them for the preview above).
+    ta0 := TouchArea { x: 0; width: 8px; enabled: root.enabled; mouse-cursor: pointer; clicked => { root.pick(3); } }
+    ta1 := TouchArea { x: 8px; width: 8px; enabled: root.enabled; mouse-cursor: pointer; clicked => { root.pick(2); } }
+    ta2 := TouchArea { x: 16px; width: 8px; enabled: root.enabled; mouse-cursor: pointer; clicked => { root.pick(1); } }
+}
+
+// The + tile at the end of the deck. Opened, it becomes a draft of the task card it will add: name and
+// note where a card has them, type and priority in its footer, × to discard, Add (or Enter) to add.
 component AddCard {
     in property <AddCardData> data;
     in-out property <string> title-text;
@@ -243,71 +290,61 @@ component AddCard {
     in-out property <int> category: 0;
     callback open();
     callback commit();
+    callback discard();
     callback hover(bool);
     callback press(bool);
     callback category-picked();
     public function focus-title() { title.focus-input(); }
 
     property <bool> is-open: data.open;
-    property <color> fg: is-open ? Cat.fg(category) : ta.has-hover ? Theme.c.text-section : Theme.c.text-tertiary;
-    property <color> outline: Theme.c.text-primary;
-    property <length> r: Tok.radius-task;
-    property <length> line: 1px;
+    property <color> fg: Cat.fg(category);
+    property <color> paper: Cat.bg(category);
+    property <bool> hot: ta.has-hover && !is-open;
 
     width: Tok.size-task-card-width;
     height: Tok.size-task-card-height;
 
     // Slint does not transform a component root, so the card is drawn on this face.
     Rectangle {
-        border-radius: r;
+        border-radius: Tok.radius-task;
         clip: true;
-        background: is-open ? Cat.bg(category) : transparent;
-        animate background { duration: Tok.motion-base; }
+        background: is-open ? root.paper : hot ? Theme.c.bg-pressed : Theme.c.bg-inset;
+        animate background { duration: Tok.motion-base; easing: ease-out; }
         transform-origin: { x: 0, y: self.height };
         transform-scale: data.scale;
 
-        // Outline as its own layer so the gap marks below can paint over it (a border draws above children).
-        Rectangle {
-            border-radius: r;
-            border-width: is-open ? 0 : root.line;
-            border-color: outline;
-        }
-        // Dashes: cut gaps into the solid outline with the card's background color (Slint has no dashed borders).
-        for i in is-open ? 0 : max(0, floor((root.width - 2 * r) / 10px)): Rectangle {
-            x: r + i * 10px + 6px;
-            width: 4px;
-            height: root.line;
-            y: 0;
-            background: Theme.c.bg-card;
-        }
-        for i in is-open ? 0 : max(0, floor((root.width - 2 * r) / 10px)): Rectangle {
-            x: r + i * 10px + 6px;
-            width: 4px;
-            height: root.line;
-            y: root.height - root.line;
-            background: Theme.c.bg-card;
-        }
-        for i in is-open ? 0 : floor((root.height - 2 * r) / 10px): Rectangle {
-            y: r + i * 10px + 6px;
-            height: 4px;
-            width: root.line;
-            x: 0;
-            background: Theme.c.bg-card;
-        }
-        for i in is-open ? 0 : floor((root.height - 2 * r) / 10px): Rectangle {
-            y: r + i * 10px + 6px;
-            height: 4px;
-            width: root.line;
-            x: root.width - root.line;
-            background: Theme.c.bg-card;
-        }
-
-        Text {
+        // Closed: a quiet tile with the plus in a ring; pointing at it fills the ring.
+        VerticalLayout {
             visible: !is-open;
-            text: "+";
-            font-size: 48px;
-            color: Theme.c.text-primary.with-alpha(ta.has-hover ? 0.9 : 0.76);
-            animate color { duration: Tok.motion-fast; }
+            alignment: center;
+            spacing: 10px;
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    border-radius: self.width / 2;
+                    border-width: hot ? 0 : 1px;
+                    border-color: Theme.c.border-control;
+                    background: hot ? Theme.c.text-section : transparent;
+                    animate background { duration: Tok.motion-fast; }
+                    Image {
+                        source: @image-url("icons/plus.svg");
+                        width: 22px;
+                        height: 22px;
+                        colorize: hot ? Theme.c.bg-card : Theme.c.text-tertiary;
+                        animate colorize { duration: Tok.motion-fast; }
+                    }
+                }
+            }
+            Text {
+                text: "New task";
+                horizontal-alignment: center;
+                font-size: Tok.font-body-size;
+                font-weight: 600;
+                color: hot ? Theme.c.text-section : Theme.c.text-tertiary;
+                animate color { duration: Tok.motion-fast; }
+            }
         }
 
         ta := TouchArea {
@@ -318,82 +355,131 @@ component AddCard {
             changed pressed => { root.press(self.pressed); }
         }
 
+        // Open: the task card's own layout (same padding and type), so the draft is the card it adds.
         VerticalLayout {
             x: 0;
             width: Tok.size-task-card-width;
-            padding-top: 16px;
-            padding-bottom: 14px;
-            padding-left: 16px;
-            padding-right: 16px;
-            spacing: 10px;
+            padding-top: 22px;
+            padding-bottom: 18px;
+            padding-left: 20px;
+            padding-right: 14px;
+            spacing: 0;
             visible: is-open;
 
-            title := Field {
-                height: 30px;
-                placeholder: "Task name";
-                fg: root.fg;
-                font-size: Tok.font-task-title-size;
-                font-weight: Tok.font-task-title-weight;
-                enabled: is-open;
-                text <=> root.title-text;
-                accepted => { root.commit(); }
+            HorizontalLayout {
+                spacing: 8px;
+                // At least two title lines: with one, the empty second reads as the card's own gap above
+                // the note. A longer name grows to four lines and the note gives up the room.
+                title := DraftField {
+                    height: max(44px, min(88px, self.content-height));
+                    placeholder: "Task name";
+                    fg: root.fg;
+                    font-size: Tok.font-task-title-size;
+                    font-weight: Tok.font-task-title-weight;
+                    wrap-only: true;
+                    enabled: is-open;
+                    text <=> root.title-text;
+                    accepted => { root.commit(); }
+                }
+                VerticalLayout {
+                    alignment: start;
+                    Squishy {
+                        width: 26px;
+                        height: 26px;
+                        depth: 0.82;
+                        enabled: is-open;
+                        border-radius: self.width / 2;
+                        background: self.has-hover ? root.fg.with-alpha(0.14) : transparent;
+                        Image {
+                            source: @image-url("icons/close.svg");
+                            width: 16px;
+                            height: 16px;
+                            colorize: root.fg;
+                        }
+                        clicked => { root.discard(); }
+                    }
+                }
             }
-            Field {
-                height: 50px;
-                placeholder: "Description";
+            Rectangle { height: 8px; }
+            DraftField {
+                vertical-stretch: 1;
+                placeholder: "Add a note";
                 fg: root.fg;
                 multi-line: true;
                 enabled: is-open;
                 text <=> root.body-text;
             }
-            Text { text: "Priority"; font-size: Tok.font-small-size; color: fg; opacity: 0.8; }
+            Rectangle { height: 10px; }
+
+            // Type and priority, each with its word so the dots and bars never need guessing.
             HorizontalLayout {
-                spacing: 4px;
-                for p[i] in ["High", "Med", "Low"]: OptButton {
-                    label: p;
-                    on: root.priority == i + 1;
-                    fg: root.fg;
-                    bg: Cat.bg(root.category);
-                    enabled: is-open;
-                    clicked => { root.priority = i + 1; }
-                }
-            }
-            Text { text: "Type"; font-size: Tok.font-small-size; color: fg; opacity: 0.8; }
-            HorizontalLayout {
-                spacing: 4px;
-                for c[i] in ["Work", "Life", "Fun"]: OptButton {
-                    label: c;
-                    on: root.category == i;
-                    fg: root.fg;
-                    bg: Cat.bg(root.category);
-                    enabled: is-open;
-                    clicked => {
-                        if root.category != i {
-                            root.category = i;
-                            root.category-picked();
+                padding-right: 6px;
+                alignment: space-between;
+                HorizontalLayout {
+                    spacing: 1px;
+                    for name[i] in ["Work", "Life", "Fun"]: CatDot {
+                        dot: Cat.fg(i);
+                        on: root.category == i;
+                        enabled: is-open;
+                        clicked => {
+                            if root.category != i {
+                                root.category = i;
+                                root.category-picked();
+                            }
                         }
+                    }
+                    Rectangle { width: 5px; }
+                    Text {
+                        text: ["Work", "Life", "Fun"][root.category];
+                        width: 30px;
+                        vertical-alignment: center;
+                        font-size: Tok.font-small-size;
+                        color: root.fg;
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 5px;
+                    PrioPick {
+                        level: root.priority;
+                        fg: root.fg;
+                        enabled: is-open;
+                        pick(l) => { root.priority = l; }
+                    }
+                    // Fixed widths for both words, so the bars and dots never shift as the choice changes.
+                    Text {
+                        text: ["High", "Medium", "Low"][root.priority - 1];
+                        width: 48px;
+                        vertical-alignment: center;
+                        font-size: Tok.font-small-size;
+                        color: root.fg;
                     }
                 }
             }
+            Rectangle { height: 12px; }
+            Rectangle { height: 1px; background: root.fg.with-alpha(0.22); }
+            Rectangle { height: 12px; }
+
             HorizontalLayout {
+                padding-right: 6px;
                 alignment: space-between;
                 Text {
-                    text: "Esc to discard";
-                    font-size: Tok.font-small-size;
-                    color: fg;
-                    opacity: 0.7;
+                    text: "Due today";
                     vertical-alignment: center;
+                    font-size: Tok.font-small-size;
+                    color: root.fg;
                 }
+                // Without a name, Add stays dimmed and a press shakes the card (src/deck_view.rs).
                 Squishy {
-                    width: 76px;
+                    width: 68px;
                     height: 30px;
                     depth: 0.88;
                     enabled: is-open;
-                    border-radius: 15px;
-                    background: root.fg;
+                    border-radius: self.height / 2;
+                    background: root.fg.with-alpha(root.title-text == "" ? 0.45 : 1);
+                    animate background { duration: Tok.motion-fast; }
                     Text {
-                        text: "Done";
-                        color: Cat.bg(root.category);
+                        text: "Add";
+                        color: root.paper;
                         font-weight: 600;
                         font-size: Tok.font-body-size;
                     }
@@ -403,6 +489,7 @@ component AddCard {
         }
     }
 }
+
 
 export component TaskDeck {
     in property <[CardData]> cards;
@@ -421,6 +508,7 @@ export component TaskDeck {
     callback press(int, bool);
     callback add-open();
     callback add-commit();
+    callback add-discard();
     callback add-hover(bool);
     callback add-press(bool);
     callback add-category-picked();
@@ -496,6 +584,7 @@ export component TaskDeck {
                         category <=> root.new-category;
                         open => { root.add-open(); }
                         commit => { root.add-commit(); }
+                        discard => { root.add-discard(); }
                         hover(h) => { root.add-hover(h); }
                         press(p) => { root.add-press(p); }
                         category-picked => { root.add-category-picked(); }

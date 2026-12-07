@@ -24,6 +24,5 @@ http = ["dep:ureq"]
 # YouTube search through RustyPipe on a small Tokio runtime (src/yt_search.rs).
 rustypipe = ["dep:rustypipe", "dep:tokio"]
 
-[[example]]
-name = "poll"
-required-features = ["http"]
+# No [[example]] entries: examples/ is gitignored (kept locally), and Cargo refuses a manifest that
+# names an example file a fresh clone does not have. Local examples are still found automatically.

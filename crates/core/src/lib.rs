@@ -13,6 +13,8 @@ pub mod marks;
 pub mod model;
 pub mod player;
 pub mod poll;
+/// Odysee, PeerTube and Vimeo channels through their RSS feeds.
+pub mod rss;
 pub mod schedule;
 pub mod search_cache;
 pub mod store;

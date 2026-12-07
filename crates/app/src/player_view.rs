@@ -294,7 +294,7 @@ impl PlayerView {
 
     /// The video's channel is known and not in the app's list yet.
     fn can_follow(&self, req: &PlayRequest) -> bool {
-        let platform = if req.page == 2 { Platform::Twitch } else { Platform::YouTube };
+        let platform = if req.page == 2 { Platform::Twitch } else { crate::feed_view::platform_of(&req.channel_id) };
         !req.channel_id.is_empty()
             && self
                 .store

@@ -10,7 +10,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use crate::model::{Item, Platform};
 use crate::store::Store;
-use crate::{youtube, Result};
+use crate::{rss, youtube, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
@@ -75,6 +75,9 @@ impl Default for PollConfig {
 
 const DAY: i64 = 24 * 3600;
 const YOUTUBE_CACHE_SECS: i64 = 15 * 60;
+/// Odysee and Vimeo serve their feeds with max-age=3600 (checked 6 Dec 2026): checking more often only gets
+/// the same answer.
+const RSS_CACHE_SECS: i64 = 3600;
 
 /// Seconds until the next check. Active channels are polled often, dormant
 /// ones rarely; failures double the wait; ±10% jitter spreads requests out.
@@ -123,13 +126,49 @@ pub fn poll_youtube(
     hide_shorts: bool,
     now: i64,
 ) -> Result<PollOutcome> {
-    let platform = Platform::YouTube;
     // YouTube serves these feeds with max-age=900 and no ETag/Last-Modified
     // (checked Nov 2026), so polling faster than 15 min only refetches its cache.
     let cfg = &PollConfig { base_interval: cfg.base_interval.max(YOUTUBE_CACHE_SECS), ..*cfg };
+    let url = youtube::feed_url(channel_id, hide_shorts);
+    poll_feed(store, fetcher, cfg, Platform::YouTube, channel_id, url, now, &|body| {
+        let feed = youtube::parse_feed(body, now)?;
+        Ok(Fetched { name: feed.channel.name, avatar: None, items: feed.items })
+    })
+}
+
+/// Checks one Odysee, PeerTube or Vimeo channel, whose id is its feed URL, and stores what changed. The feed
+/// also brings the channel's name and picture.
+pub fn poll_rss(store: &mut Store, fetcher: &dyn Fetcher, cfg: &PollConfig, feed_url: &str, now: i64) -> Result<PollOutcome> {
+    let cfg = &PollConfig { base_interval: cfg.base_interval.max(RSS_CACHE_SECS), ..*cfg };
+    poll_feed(store, fetcher, cfg, Platform::Rss, feed_url, feed_url.to_string(), now, &|body| {
+        let feed = rss::parse(body, feed_url, now)?;
+        Ok(Fetched { name: feed.name, avatar: feed.avatar, items: feed.items })
+    })
+}
+
+/// What a channel's feed says: its name and picture (when the feed has them) and its items.
+struct Fetched {
+    name: String,
+    avatar: Option<String>,
+    items: Vec<Item>,
+}
+
+/// One check of a channel's feed at `url`: a conditional GET (retried per `cfg`), the parsed items stored, and
+/// the next check scheduled.
+#[allow(clippy::too_many_arguments)]
+fn poll_feed(
+    store: &mut Store,
+    fetcher: &dyn Fetcher,
+    cfg: &PollConfig,
+    platform: Platform,
+    channel_id: &str,
+    url: String,
+    now: i64,
+    parse: &dyn Fn(&str) -> Result<Fetched>,
+) -> Result<PollOutcome> {
     let mut state = store.poll_state(platform, channel_id)?.unwrap_or_default();
     let req = Request {
-        url: youtube::feed_url(channel_id, hide_shorts),
+        url,
         etag: state.etag.clone(),
         last_modified: state.last_modified.clone(),
     };
@@ -150,12 +189,15 @@ pub fn poll_youtube(
     let outcome = match response {
         Err(e) => PollOutcome::Failed { reason: e },
         Ok(resp) if resp.status == 304 => PollOutcome::NotModified,
-        Ok(resp) if resp.status == 200 => match youtube::parse_feed(&resp.body, now) {
+        Ok(resp) if resp.status == 200 => match parse(&resp.body) {
             Ok(feed) => {
                 let new_items = store.upsert_items(&feed.items)?;
                 // Channels added by id or import get their real name from the feed.
-                if !feed.channel.name.is_empty() {
-                    store.rename_channel(platform, channel_id, &feed.channel.name)?;
+                if !feed.name.is_empty() {
+                    store.rename_channel(platform, channel_id, &feed.name)?;
+                }
+                if let Some(avatar) = &feed.avatar {
+                    store.set_channel_avatar(platform, channel_id, avatar)?;
                 }
                 // Only remember validators for a body we managed to store.
                 state.etag = resp.etag;
@@ -236,7 +278,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::model::{Channel, PollState};
+    use crate::model::{Channel, FeedFilter, PollState};
 
     const CH: &str = "UCsXVk37bltHxD1rDPwtNM8Q";
     const NOW: i64 = 1_794_700_000;
@@ -422,6 +464,27 @@ mod tests {
         let st = store.poll_state(Platform::YouTube, CH).unwrap().unwrap();
         // One failure doubles the 15 min floor, minus at most 10% jitter.
         assert!(st.next_due - NOW >= 2 * 900 * 9 / 10);
+    }
+
+    #[test]
+    fn rss_channels_get_name_picture_and_an_hourly_floor() {
+        const URL: &str = "https://framatube.org/feeds/videos.xml?accountName=framasoft";
+        let mut store = Store::open_in_memory().unwrap();
+        store.upsert_channel(&Channel { platform: Platform::Rss, external_id: URL.into(), name: URL.into() }, NOW).unwrap();
+        let body = r#"<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Framasoft</title>
+<image><url>https://framatube.org/a.png</url></image>
+<item><title>Talk</title><link>https://framatube.org/w/abc</link><guid>https://framatube.org/w/abc</guid>
+<pubDate>Wed, 24 Jun 2026 22:00:00 GMT</pubDate><media:thumbnail url="https://framatube.org/t.jpg"/></item></channel></rss>"#;
+        let f = FakeFetcher::new(vec![ok(body.into(), "W/\"1\"")]);
+        let out = poll_rss(&mut store, &f, &PollConfig::default(), URL, NOW).unwrap();
+        assert_eq!(out, PollOutcome::Updated { new_items: 1 });
+        assert_eq!(f.seen.borrow()[0].url, URL);
+        let ch = &store.list_channels(Platform::Rss).unwrap()[0];
+        assert_eq!((ch.channel.name.as_str(), ch.avatar_url.as_deref()), ("Framasoft", Some("https://framatube.org/a.png")));
+        let feed = store.get_feed(Platform::Rss, &FeedFilter::default(), None, 10).unwrap();
+        assert_eq!(feed.items[0].item.url, "https://framatube.org/w/abc");
+        let st = store.poll_state(Platform::Rss, URL).unwrap().unwrap();
+        assert!(st.next_due - NOW >= 3600 * 9 / 10, "{}", st.next_due - NOW);
     }
 
     #[test]

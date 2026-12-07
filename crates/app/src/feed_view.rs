@@ -5,6 +5,9 @@
 //! Until the scheduler lands (build step 6), channels are checked on start, on Refresh, and by a
 //! 5-minute timer that only does work when a channel is due.
 //!
+//! Odysee, PeerTube and Vimeo channels (core `rss`, [`Platform::Rss`]) share the page: same timeline, same
+//! channel list, same "Add channel" field. Their ids are feed URLs, so an id says its platform ([`platform_of`]).
+//!
 //! The search pill searches YouTube itself, through yt-dlp (also on a background thread) or, in the media
 //! edition, through RustyPipe (core `yt_search`, on its Tokio runtime). Its results replace the feed in the
 //! grid until the query is cleared. RustyPipe searches come in pages (the first fills the grid, more load on
@@ -18,10 +21,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use daily_wisp_core::http::HttpFetcher;
-use daily_wisp_core::poll::poll_youtube_or;
+use daily_wisp_core::poll::{poll_rss, poll_youtube_or};
 use daily_wisp_core::search_cache::{self, Cursor, Expiry, Freshness};
-use daily_wisp_core::youtube;
-use daily_wisp_core::yt_search::{self, Filters, Page};
+use daily_wisp_core::{rss, youtube};
+use daily_wisp_core::yt_search::{self, Filters, Page, Sort};
 use daily_wisp_core::ytdlp::{self, SearchResult};
 use daily_wisp_core::{Channel, FeedCursor, FeedFilter, Platform, PollConfig, Store, StoredItem};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -53,10 +56,25 @@ const DUE_CHECK: Duration = Duration::from_secs(300);
 /// Entries in the home page's "Latest uploads" list.
 const HOME_COUNT: u32 = 6;
 
+/// The platforms on this page, in one timeline.
+const PLATFORMS: [Platform; 2] = [Platform::YouTube, Platform::Rss];
+
 /// A page of results for search `generation`; `first` is page 1 (the one cached).
 type SearchMsg = (i32, bool, Result<Page, String>);
-/// What was pasted, and the channel (id, name) behind it.
-type AddOutcome = (String, Result<(String, String), String>);
+/// What was pasted, and the channel (platform, id, name) behind it.
+type AddOutcome = (String, Result<(Platform, String, String), String>);
+
+/// The platform of a channel on this page: RSS channels are known by their feed URL, YouTube ones by `UC…`.
+pub fn platform_of(channel_id: &str) -> Platform {
+    if channel_id.starts_with("https://") { Platform::Rss } else { Platform::YouTube }
+}
+
+/// Every channel on the page, by name.
+fn all_channels(store: &Store) -> Vec<daily_wisp_core::ChannelSummary> {
+    let mut all: Vec<_> = PLATFORMS.iter().flat_map(|p| store.list_channels(*p).unwrap_or_default()).collect();
+    all.sort_by_cached_key(|c| c.channel.name.to_lowercase());
+    all
+}
 
 /// Where YouTube searches go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,7 +369,7 @@ pub fn after_import(view: &Rc<RefCell<FeedView>>) {
 pub fn follow(view: &Rc<RefCell<FeedView>>, id: &str, name: &str) -> bool {
     let saved = {
         let mut v = view.borrow_mut();
-        let channel = Channel { platform: Platform::YouTube, external_id: id.into(), name: name.into() };
+        let channel = Channel { platform: platform_of(id), external_id: id.into(), name: name.into() };
         let saved = v.store.upsert_channel(&channel, unix_now()).is_ok();
         v.reload();
         saved
@@ -443,12 +461,17 @@ fn start_check(view: &Rc<RefCell<FeedView>>, manual: bool) {
             let cfg = PollConfig { attempts: ATTEMPTS, retry_pause: RETRY_PAUSE, ..PollConfig::default() };
             loop {
                 let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(id) = due.get(i) else { break };
+                let Some((platform, id)) = due.get(i) else { break };
                 // A database error stops this worker's checks; network failures are recorded per channel by
-                // poll_youtube. Either way the channel counts as done, so the pass always finishes.
+                // the poll. Either way the channel counts as done, so the pass always finishes.
                 if let Some(s) = &mut store {
-                    let fallback = |id: &str| ytdlp::channel_uploads(id, FALLBACK_COUNT, unix_now());
-                    if poll_youtube_or(s, &fetcher, &cfg, id, unix_now(), &fallback).is_err() {
+                    let checked = if *platform == Platform::Rss {
+                        poll_rss(s, &fetcher, &cfg, id, unix_now())
+                    } else {
+                        let fallback = |id: &str| ytdlp::channel_uploads(id, FALLBACK_COUNT, unix_now());
+                        poll_youtube_or(s, &fetcher, &cfg, id, unix_now(), &fallback)
+                    };
+                    if checked.is_err() {
                         store = None;
                     }
                 }
@@ -461,18 +484,22 @@ fn start_check(view: &Rc<RefCell<FeedView>>, manual: bool) {
     }
 }
 
-fn due_now(store: &Store, now: i64, manual: bool) -> daily_wisp_core::Result<Vec<String>> {
-    let mut due = store.due_channels(Platform::YouTube, now, u32::MAX)?;
-    if manual {
-        for c in store.list_channels(Platform::YouTube)? {
-            let id = c.channel.external_id;
-            let st = store.poll_state(Platform::YouTube, &id)?.unwrap_or_default();
-            let stale = st.last_checked.is_none_or(|t| now - t >= YOUTUBE_CACHE_SECS);
-            // Failed channels too: the user asked, and YouTube's feed errors are mostly random (PollConfig).
-            if stale && !due.contains(&id) {
-                due.push(id);
+fn due_now(store: &Store, now: i64, manual: bool) -> daily_wisp_core::Result<Vec<(Platform, String)>> {
+    let mut due = Vec::new();
+    for platform in PLATFORMS {
+        let mut ids = store.due_channels(platform, now, u32::MAX)?;
+        if manual {
+            for c in store.list_channels(platform)? {
+                let id = c.channel.external_id;
+                let st = store.poll_state(platform, &id)?.unwrap_or_default();
+                let stale = st.last_checked.is_none_or(|t| now - t >= YOUTUBE_CACHE_SECS);
+                // Failed channels too: the user asked, and YouTube's feed errors are mostly random (PollConfig).
+                if stale && !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
         }
+        due.extend(ids.into_iter().map(|id| (platform, id)));
     }
     Ok(due)
 }
@@ -480,7 +507,7 @@ fn due_now(store: &Store, now: i64, manual: bool) -> daily_wisp_core::Result<Vec
 impl FeedView {
     fn reload(&mut self) {
         // A failed read keeps what is on screen; the next reload tries again.
-        if let Ok(page) = self.store.get_feed(Platform::YouTube, &self.filter, None, PAGE) {
+        if let Ok(page) = self.store.get_feed_of(&PLATFORMS, &self.filter, None, PAGE) {
             self.items = page.items;
             self.next = page.next;
             if self.search.is_none() {
@@ -490,7 +517,8 @@ impl FeedView {
         self.publish_header();
     }
 
-    /// Looks up the channel behind a pasted link on a thread (yt-dlp, about 2 s).
+    /// Looks up the channel behind a pasted link on a thread: yt-dlp for YouTube (about 2 s); for Odysee,
+    /// PeerTube and Vimeo the channel's feed (about 1 s, plus 5-10 s of yt-dlp for a video link).
     fn start_add(&mut self, text: &str) {
         let Some(ui) = self.ui.upgrade() else { return };
         let g = ui.global::<YtAdd>();
@@ -502,7 +530,11 @@ impl FeedView {
         g.set_status(SharedString::new());
         let (input, inbox, ui) = (text.to_string(), self.add_inbox.clone(), self.ui.clone());
         std::thread::spawn(move || {
-            let outcome = ytdlp::resolve_channel(&input);
+            let outcome = match rss::feed_link(&input) {
+                Some(_) => rss::resolve(&HttpFetcher::new(), &input, &ytdlp::channel_page)
+                    .map(|(id, name)| (Platform::Rss, id, name)),
+                None => ytdlp::resolve_channel(&input).map(|(id, name)| (Platform::YouTube, id, name)),
+            };
             *inbox.lock().unwrap_or_else(|e| e.into_inner()) = Some((input, outcome));
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui.upgrade() {
@@ -520,7 +552,7 @@ impl FeedView {
         let Some(ui) = self.ui.upgrade() else { return false };
         let g = ui.global::<YtAdd>();
         g.set_busy(false);
-        let (id, name) = match outcome {
+        let (platform, id, name) = match outcome {
             Ok(found) => found,
             Err(e) => {
                 g.set_error(true);
@@ -528,12 +560,12 @@ impl FeedView {
                 return false;
             }
         };
-        let known = self.store.list_channels(Platform::YouTube).unwrap_or_default();
+        let known = self.store.list_channels(platform).unwrap_or_default();
         let existing = known.iter().find(|c| c.channel.external_id == id).map(|c| c.channel.name.clone());
         // Channels added by id get their real name from the first feed check.
         let shown = existing.clone().unwrap_or_else(|| if name.is_empty() { id.clone() } else { name.clone() });
         let added = existing.is_none() && {
-            let channel = Channel { platform: Platform::YouTube, external_id: id.clone(), name: shown.clone() };
+            let channel = Channel { platform, external_id: id.clone(), name: shown.clone() };
             self.store.upsert_channel(&channel, unix_now()).is_ok()
         };
         if existing.is_none() && !added {
@@ -559,7 +591,7 @@ impl FeedView {
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<YtFeed>().set_removing(SharedString::new());
         }
-        if !self.store.remove_channel(Platform::YouTube, id).unwrap_or(false) {
+        if !self.store.remove_channel(platform_of(id), id).unwrap_or(false) {
             return;
         }
         if self.filter.channel_id.as_deref() == Some(id) {
@@ -711,6 +743,12 @@ impl FeedView {
             }
         } else {
             search.next = page.next;
+            // This page came from YouTube, so "from cache" no longer describes the grid; the note goes.
+            if search.cached || search.updated_ms.is_some() {
+                search.cached = false;
+                search.updated_ms = None;
+                search.first_ms = None;
+            }
             // Pages overlap now and then; a video shows once.
             let seen: std::collections::HashSet<String> = search.results.iter().map(|r| r.video_id.clone()).collect();
             let filling = search.results.len() < SEARCH_COUNT as usize;
@@ -737,11 +775,13 @@ impl FeedView {
 
     /// Cycles one search filter (0 upload date, 1 length, 2 sort) and searches again.
     fn cycle_filter(&mut self, which: i32) {
-        let (u, l, s) = (self.filters.uploaded as i32, self.filters.length as i32, self.filters.sort as i32);
+        let (u, l) = (self.filters.uploaded as i32, self.filters.length as i32);
+        // The sort chip's index (0 Relevance, 1 Popular), not `Sort`'s value, which is fixed for the cache key.
+        let s = (self.filters.sort == Sort::Popular) as i32;
         self.filters = match which {
             0 => Filters::from_indices((u + 1) % 5, l, s),
             1 => Filters::from_indices(u, (l + 1) % 4, s),
-            _ => Filters::from_indices(u, l, (s + 1) % 3),
+            _ => Filters::from_indices(u, l, (s + 1) % 2),
         };
         self.publish_filters();
         if let Some(query) = self.search.as_ref().map(|s| s.query.clone()) {
@@ -755,10 +795,11 @@ impl FeedView {
         let f = self.filters;
         g.set_filter_date(["Any date", "Today", "This week", "This month", "This year"][f.uploaded as usize].into());
         g.set_filter_length(["Any length", "Under 4 min", "4–20 min", "Over 20 min"][f.length as usize].into());
-        g.set_filter_sort(["Relevance", "Newest", "Most viewed"][f.sort as usize].into());
+        // No "Newest": YouTube dropped sorting by date (January 2026); the date chip finds recent videos.
+        g.set_filter_sort(if f.sort == Sort::Popular { "Popular" } else { "Relevance" }.into());
         g.set_filter_date_on(f.uploaded as u8 != 0);
         g.set_filter_length_on(f.length as u8 != 0);
-        g.set_filter_sort_on(f.sort as u8 != 0);
+        g.set_filter_sort_on(f.sort != Sort::Relevance);
     }
 
     /// Back to the feed; a search still running is ignored when it finishes.
@@ -799,7 +840,7 @@ impl FeedView {
             return;
         }
         let Some(cursor) = self.next else { return };
-        let Ok(page) = self.store.get_feed(Platform::YouTube, &self.filter, Some(cursor), PAGE) else { return };
+        let Ok(page) = self.store.get_feed_of(&PLATFORMS, &self.filter, Some(cursor), PAGE) else { return };
         let first_new_row = self.items.len() / self.columns;
         self.items.extend(page.items);
         self.next = page.next;
@@ -929,7 +970,7 @@ impl FeedView {
         let Some(ui) = self.ui.upgrade() else { return };
         let g = ui.global::<YtFeed>();
         let now = unix_now();
-        let channels = self.store.list_channels(Platform::YouTube).unwrap_or_default();
+        let channels = all_channels(&self.store);
         let unseen: u32 = channels.iter().map(|c| c.unseen).sum();
         let selected_name = self
             .filter
@@ -950,12 +991,12 @@ impl FeedView {
             name: c.channel.name.as_str().into(),
             initial: c.channel.name.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default().into(),
             avatar: c.avatar_url.as_deref().unwrap_or_default().into(),
-            sub: if c.unseen > 0 { format!("{} new", c.unseen).into() } else { SharedString::new() },
+            sub: channel_sub(c).into(),
         }));
         g.set_channels(ModelRc::new(VecModel::from(rows)));
         g.set_channel_count(channels.len() as i32);
         g.set_unseen(unseen as i32);
-        let latest = self.store.get_feed(Platform::YouTube, &FeedFilter::default(), None, HOME_COUNT);
+        let latest = self.store.get_feed_of(&PLATFORMS, &FeedFilter::default(), None, HOME_COUNT);
         let latest: Vec<_> = latest.map(|p| p.items).unwrap_or_default().iter().map(|s| card(s, now)).collect();
         g.set_latest(ModelRc::new(VecModel::from(latest)));
         g.set_chip(if self.filter.unseen_only { 1 } else { 0 });
@@ -965,10 +1006,12 @@ impl FeedView {
         let (done, total) = self.progress.unwrap_or_default();
         g.set_sync_done(done as i32);
         g.set_sync_total(total as i32);
-        let unloaded = self.store.unloaded_channels(Platform::YouTube).unwrap_or_default();
+        let unloaded: Vec<String> =
+            PLATFORMS.iter().flat_map(|p| self.store.unloaded_channels(*p).unwrap_or_default()).collect();
+        let last_checked = PLATFORMS.iter().filter_map(|p| self.store.last_checked(*p).ok().flatten()).max();
         g.set_updated(match self.progress {
             Some((done, total)) => format!("Checking {total} channels… {done} done").into(),
-            None => match self.store.last_checked(Platform::YouTube).ok().flatten() {
+            None => match last_checked {
                 Some(t) if !unloaded.is_empty() => {
                     format!("Updated {} · {} channels not loaded yet", ago(now, t), unloaded.len()).into()
                 }
@@ -1023,12 +1066,15 @@ impl FeedView {
                 Some(name) if self.filter.channel_id.as_ref().is_some_and(|id| unloaded.contains(id)) => (
                     String::new(),
                     format!("Couldn’t load {name} yet"),
-                    "YouTube’s feed for this channel returned an error. The app tries again by itself; Refresh tries now.".into(),
+                    format!(
+                        "{}’s feed for this channel returned an error. The app tries again by itself; Refresh tries now.",
+                        self.filter.channel_id.as_deref().map_or("YouTube", site_name)
+                    ),
                 ),
                 None if unloaded.len() == channels.len() => (
                     String::new(),
                     "Couldn’t load your channels yet".into(),
-                    "YouTube’s channel feeds returned errors. The app tries again by itself; Refresh tries now.".into(),
+                    "Their feeds returned errors. The app tries again by itself; Refresh tries now.".into(),
                 ),
                 Some(name) => (
                     String::new(),
@@ -1044,6 +1090,25 @@ impl FeedView {
     }
 }
 
+/// "YouTube", or the site of an RSS channel.
+fn site_name(channel_id: &str) -> &'static str {
+    match platform_of(channel_id) {
+        Platform::Rss => rss::site(channel_id).name(),
+        _ => "YouTube",
+    }
+}
+
+/// The channel row's second line: the site for Odysee, PeerTube and Vimeo channels, then the new videos.
+fn channel_sub(c: &daily_wisp_core::ChannelSummary) -> String {
+    let site = (c.channel.platform == Platform::Rss).then(|| rss::site(&c.channel.external_id).name());
+    match (site, c.unseen) {
+        (Some(site), 0) => site.to_string(),
+        (Some(site), n) => format!("{site} · {n} new"),
+        (None, 0) => String::new(),
+        (None, n) => format!("{n} new"),
+    }
+}
+
 fn card(s: &StoredItem, now: i64) -> FeedCardData {
     let it = &s.item;
     FeedCardData {
@@ -1053,7 +1118,11 @@ fn card(s: &StoredItem, now: i64) -> FeedCardData {
         when: ago(now, it.published_at).into(),
         duration: it.duration_secs.map(duration).unwrap_or_default().into(),
         seen: it.seen,
-        thumb_id: it.external_id.as_str().into(),
+        // YouTube thumbnails are fetched by video id; other sites' by the URL their feed gave.
+        thumb_id: match it.platform {
+            Platform::YouTube => it.external_id.as_str().into(),
+            _ => it.thumbnail_url.as_deref().unwrap_or_default().into(),
+        },
         ..Default::default()
     }
 }

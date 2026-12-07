@@ -233,12 +233,23 @@ fn install_follow(
 /// When yt-dlp was last updated (unix seconds).
 const YTDLP_CHECKED_KEY: &str = "ytdlp_checked_at";
 
+/// Where the app keeps its own yt-dlp (core `ytdlp::install_own`, the fast-starting folder build): local
+/// app data, since programs don't belong in the roaming profile.
+fn ytdlp_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|d| PathBuf::from(d).join("DailyWisp"))
+        .unwrap_or_else(data_dir)
+        .join("yt-dlp")
+}
+
 /// Updates yt-dlp on a thread, at most once a day: it breaks when YouTube changes (handover 9). The time is
-/// saved first, so a failing update is not retried on every start.
+/// saved first, so a failing update is not retried on every start. The app's own copy is fetched at once
+/// while it has none (the first start with it, or after a failed download).
 fn update_ytdlp(store: &Store) {
     let now = deck_view::unix_now();
     let checked = store.setting(YTDLP_CHECKED_KEY).ok().flatten().and_then(|t| t.parse::<i64>().ok()).unwrap_or(0);
-    if now - checked < 24 * 3600 || store.set_setting(YTDLP_CHECKED_KEY, &now.to_string()).is_err() {
+    let due = now - checked >= 24 * 3600 || daily_wisp_core::ytdlp::own_missing();
+    if !due || store.set_setting(YTDLP_CHECKED_KEY, &now.to_string()).is_err() {
         return;
     }
     std::thread::spawn(|| match daily_wisp_core::ytdlp::update() {
@@ -285,6 +296,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let demo = std::env::args().any(|a| a == "--demo");
     let media = media_edition();
     let today = local_today();
+    // Before anything looks for yt-dlp (the setup check, lookups, mpv's PATH).
+    daily_wisp_core::ytdlp::set_own_dir(ytdlp_dir());
 
     let db_path = (!demo).then(|| {
         let dir = data_dir();
@@ -438,7 +451,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(id) = std::env::args().skip_while(|a| a != "--data-delete").nth(1) {
         ui.set_page(9);
         let g = ui.global::<DataSettings>();
-        g.invoke_choose(settings_view::data_row(&id));
+        g.invoke_choose(settings_view::data_row(&id, media));
         g.set_confirming(true);
         if std::env::args().any(|a| a == "--yes") {
             g.invoke_delete();
