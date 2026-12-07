@@ -1,7 +1,8 @@
 // The YouTube feed page (Figma "YouTube / Feed"): search pill, filter chips, a card grid and the Channels
 // Filter panel. Rust (src/feed_view.rs) owns the data and paging; the grid is a Scroller of card rows, and
-// only rows near the view hold cards. The search pill searches YouTube itself (yt-dlp), and its
-// results replace the feed in the same grid until "Back to feed".
+// only rows near the view hold cards. The search pill searches YouTube itself on Enter (yt-dlp or
+// RustyPipe), and its results replace the feed in the same grid until "Back to feed". While typing, the
+// grid shows local matches (videos seen before) instead.
 import { Scroller } from "scroll.slint";
 import { Theme, Tok } from "tokens.slint";
 import { Squishy, OutlineButton, BackLink } from "common.slint";
@@ -85,6 +86,8 @@ export global YtFeed {
     callback open-latest(int);
     // Enter in the pill searches YouTube; an empty query returns to the feed.
     callback search(string);
+    // Each edit of the pill (not empty): local matches take the grid at once, YouTube is not asked.
+    callback typed(string);
     callback set-chip(int);
     callback toggle-shorts();
     callback select-channel(string);
@@ -140,6 +143,8 @@ export component SearchPill inherits Rectangle {
     in-out property <string> text <=> input.text;
     callback accepted(string);
     callback cleared();
+    // Each edit that leaves some text, for pages that search as you type.
+    callback typed(string);
     height: Tok.size-search-height;
     border-radius: self.height / 2;
     background: Theme.c.bg-card;
@@ -166,10 +171,10 @@ export component SearchPill inherits Rectangle {
                 color: Theme.c.text-primary;
                 vertical-alignment: center;
                 single-line: true;
-                // Searching YouTube takes seconds, so it runs on Enter rather than per keystroke.
+                // Remote searches run on Enter rather than per keystroke; `typed` is for local ones.
                 accepted => { root.accepted(self.text); }
                 edited => {
-                    if self.text == "" { root.cleared(); }
+                    if self.text == "" { root.cleared(); } else { root.typed(self.text); }
                 }
             }
         }
@@ -529,6 +534,7 @@ export component YouTubeFeedPage inherits Rectangle {
             text <=> YtFeed.query;
             accepted(text) => { YtFeed.search(text); }
             cleared => { YtFeed.search(""); }
+            typed(text) => { YtFeed.typed(text); }
         }
         if root.guest && !YtFeed.results && !root.compact: VerticalLayout {
             padding-top: 16px;

@@ -55,6 +55,8 @@ Its YouTube search uses [RustyPipe](https://crates.io/crates/rustypipe) (YouTube
 - The first page of each search is cached in SQLite (`ytsearch_cache`) with stale-while-revalidate: fresh for 1 hour, then shown at once while YouTube is asked again, dropped after 7 days. Change these with the settings `ytsearch_fresh_secs` / `ytsearch_max_age_secs`, or for one run with `--search-fresh <secs>` / `--search-max-age <secs>`.
 - The results line and stderr show the timings (`yt search …: network N ms, since Enter N ms`), for comparing the two paths. `--search-backend ytdlp|rustypipe` picks either one in both editions.
 
+In both editions, typing in the search pill shows **local matches** at once: videos from earlier searches and your followed channels' YouTube videos (table `ytsearch_videos`, an FTS5 index with prefix indexes). Each keystroke takes a few milliseconds and sends nothing to YouTube; Enter searches YouTube, and the local matches stay until its results replace them. Every result card the app receives is added, nothing is fetched just to fill it, and it keeps the 100,000 most recently seen videos (about 36 MB).
+
 The release build is a single exe with the C runtime linked in. `.cargo/config.toml` sets `rust-lld` as the linker and raises `RUST_MIN_STACK`, which rustc needs to compile the Slint-generated code.
 
 Useful flags for testing: `--demo`, `--onboarding`, `--page <name>`, `--week-middle-east`, `--export <zip>`. Set `MF_THEME=<id>` to force a theme.

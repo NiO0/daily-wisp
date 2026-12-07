@@ -568,7 +568,7 @@ fn migrate(conn: &mut Connection, module: &str, steps: &[&str]) -> Result<()> {
 
 /// Turns free text into a safe FTS5 query: every word must match, the last
 /// one as a prefix so results appear while typing.
-fn fts_query(input: &str) -> Option<String> {
+pub(crate) fn fts_query(input: &str) -> Option<String> {
     let words: Vec<_> = input.split_whitespace().collect();
     let last = words.len().checked_sub(1)?;
     let terms: Vec<String> = words
