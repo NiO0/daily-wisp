@@ -16,7 +16,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -179,16 +179,34 @@ pub enum MpvEvent {
 ///   frame 9.1-9.3 s and 0.3 MiB in 10 s, against 0.2-0.3 s and ~14 MiB/s with this line.
 const INCLUDED_CONF: &str = "media-controls=no\ncurl-enabled=no\n";
 
-/// `--include` of `INCLUDED_CONF`, written once per run to the temp folder. None when it can't be written.
+/// `--include` of `INCLUDED_CONF`, or None when the file can't be written. Checked at every mpv start, not
+/// once per run: a temp cleaner (Storage Sense, Disk Cleanup) can delete the file while the app is open, and
+/// mpv then starts without it, so YouTube plays throttled.
 pub(crate) fn include_arg() -> Option<String> {
-    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let path = PATH.get_or_init(|| {
-        // Not the old `daily-wisp-mpv.conf` name: an older build of the app running at the same time
-        // rewrites that file without the curl line.
-        let p = std::env::temp_dir().join("daily-wisp-mpv-options.conf");
-        std::fs::write(&p, INCLUDED_CONF).ok().map(|_| p)
-    });
-    path.as_ref().map(|p| format!("--include={}", p.display()))
+    // Linux shares its temp folder between users, where someone else's file of the same name could block
+    // this one or point it elsewhere. The runtime folder is the user's own.
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|_| cfg!(unix))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    include_arg_in(&dir)
+}
+
+fn include_arg_in(dir: &std::path::Path) -> Option<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    // Named after its content and written only when it differs: copies of the app with the same options (an
+    // edition, a `--demo` run, a test run) share the file and never cut it short while one of their mpvs
+    // reads it, and a build with other options, older or newer, has a file of its own.
+    let mut hash = DefaultHasher::new();
+    INCLUDED_CONF.hash(&mut hash);
+    let path = dir.join(format!("daily-wisp-mpv-{:016x}.conf", hash.finish()));
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(INCLUDED_CONF) {
+        if let Err(e) = std::fs::write(&path, INCLUDED_CONF) {
+            eprintln!("mpv starts without its options file, so YouTube may play throttled: {}: {e}", path.display());
+            return None;
+        }
+    }
+    Some(format!("--include={}", path.display()))
 }
 
 /// mpv's command line. `ipc` is the pipe or socket path. Without a URL mpv starts idle.
@@ -756,9 +774,21 @@ mod tests {
         // Without `curl-enabled=no`, mpv 0.42+ ignores `request_size` and YouTube streams crawl.
         assert!(INCLUDED_CONF.lines().any(|l| l == "curl-enabled=no"));
         assert!(INCLUDED_CONF.lines().any(|l| l == "media-controls=no"));
+        // A folder of the test's own, so a running app's file is left alone.
+        let dir = std::env::temp_dir().join(format!("daily-wisp-include-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let arg = include_arg_in(&dir).expect("options file written");
+        let path = PathBuf::from(arg.strip_prefix("--include=").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), INCLUDED_CONF);
+        // Deleted by a temp cleaner, or damaged: the next mpv start writes it again.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(include_arg_in(&dir), Some(arg.clone()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), INCLUDED_CONF);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(include_arg_in(&dir), Some(arg));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), INCLUDED_CONF);
+        std::fs::remove_dir_all(&dir).unwrap();
         let include = include_arg().expect("options file written to the temp folder");
-        let path = include.strip_prefix("--include=").unwrap();
-        assert_eq!(std::fs::read_to_string(path).unwrap(), INCLUDED_CONF);
         let opts = MpvOptions { mpv: "mpv".into(), wid: None, cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None };
         assert!(mpv_args(&opts, None, Quality::Best, "pipe").contains(&include));
         assert!(crate::audio::audio_args("pipe", 50).contains(&include));
