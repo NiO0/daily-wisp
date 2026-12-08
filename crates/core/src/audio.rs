@@ -63,7 +63,7 @@ pub fn audio_args(ipc: &str, volume: u32) -> Vec<String> {
         "--audio-client-name=Daily Wisp music".into(),
     ]
     .into_iter()
-    .chain(player::quiet_session_arg())
+    .chain(player::include_arg())
     .collect()
 }
 
