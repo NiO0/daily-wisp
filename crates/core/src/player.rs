@@ -209,6 +209,20 @@ fn include_arg_in(dir: &std::path::Path) -> Option<String> {
     Some(format!("--include={}", path.display()))
 }
 
+/// `ytdl_hook-exclude` pattern for googlevideo streams, the links youtube_play resolved. With
+/// `try_ytdl_first`, mpv's hook ran yt-dlp on them as well, only to hear "direct URL": 1.9 s of a 2.9 s
+/// start from `loadfile` to the first frame, on every YouTube video, preloads and songs included
+/// [measured 8 Dec 2026, mpv 0.42].
+pub(crate) const GOOGLEVIDEO: &str = "^[^/]*%.googlevideo%.com/";
+
+/// `--script-opts` for mpv's yt-dlp hook: yt-dlp first for web links (mpv's own probing of a web page
+/// only fails first), except links matching an `exclude` pattern (Lua, matched after `http(s)://`),
+/// which are already streams. The value is in mpv's `%length%text` quoting: a bare `%`, `[` or `|`
+/// fails the whole option.
+pub(crate) fn ytdl_hook_arg(exclude: &[&str]) -> String {
+    format!("--script-opts=ytdl_hook-try_ytdl_first=yes,{}", opt("ytdl_hook-exclude", &exclude.join("|")))
+}
+
 /// mpv's command line. `ipc` is the pipe or socket path. Without a URL mpv starts idle.
 pub fn mpv_args(opts: &MpvOptions, url: Option<&str>, quality: Quality, ipc: &str) -> Vec<String> {
     let mut args = vec![
@@ -221,10 +235,8 @@ pub fn mpv_args(opts: &MpvOptions, url: Option<&str>, quality: Quality, ipc: &st
         // A drag on the picture moves mpv's own window inside our slot and uncovers the black behind it.
         "--no-window-dragging".into(),
         format!("--ytdl-format={}", quality.ytdl_format()),
-        // Web URLs come from yt-dlp here, so skip mpv's own probing first; playlists the app resolved
-        // itself (twitch_play) are already streams and skip yt-dlp. The exclude value is the Lua pattern
-        // `%.m3u8` in mpv's `%length%text` quoting: a bare `%` or `[` fails the whole option.
-        "--script-opts=ytdl_hook-try_ytdl_first=yes,ytdl_hook-exclude=%6%%.m3u8".into(),
+        // Playlists the app resolved itself (twitch_play) are already streams, like googlevideo's.
+        ytdl_hook_arg(&["%.m3u8", GOOGLEVIDEO]),
         format!("--demuxer-max-bytes={}MiB", opts.cache_mb),
     ];
     args.extend(include_arg());
@@ -767,6 +779,16 @@ mod tests {
         opts.config_dir = Some("skin".into());
         let a = mpv_args(&opts, None, Quality::Best, "pipe");
         assert!(a.contains(&"--config-dir=skin".to_string()));
+    }
+
+    #[test]
+    fn ytdl_hook_leaves_resolved_streams_alone() {
+        // Quoted as `%length%`: unquoted, the `%`, `[` and `|` would fail the whole option.
+        let video = "--script-opts=ytdl_hook-try_ytdl_first=yes,ytdl_hook-exclude=%32%%.m3u8|^[^/]*%.googlevideo%.com/";
+        let opts = MpvOptions { mpv: "mpv".into(), wid: None, cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None };
+        assert!(mpv_args(&opts, None, Quality::Best, "pipe").contains(&video.to_string()));
+        let music = "--script-opts=ytdl_hook-try_ytdl_first=yes,ytdl_hook-exclude=%25%^[^/]*%.googlevideo%.com/";
+        assert!(crate::audio::audio_args("pipe", 50).contains(&music.to_string()));
     }
 
     #[test]

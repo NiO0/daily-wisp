@@ -297,12 +297,20 @@ pub fn resolve(
     quality: Quality,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Streams, String> {
-    let cached = video_id(url).and_then(|id| cache::lock().video(id));
-    let info = match cached {
+    let id = video_id(url);
+    let cached = || id.and_then(|id| cache::lock().video(id));
+    let info = match cached() {
         Some(info) => info,
         None => {
-            let info: Value = serde_json::from_str(&crate::ytdlp::video_json(url, cancelled)?).map_err(|e| e.to_string())?;
-            keep(&info)
+            // A `Prefetcher` may already be looking this video up: its answer is taken if it comes first, and
+            // this yt-dlp stopped (a click on a card that was still resolving waited for a second lookup).
+            match crate::ytdlp::video_json(url, &|| cancelled() || cached().is_some()) {
+                Ok(json) => keep(&serde_json::from_str(&json).map_err(|e| e.to_string())?),
+                Err(e) => match cached() {
+                    Some(info) if !cancelled() => info,
+                    _ => return Err(e),
+                },
+            }
         }
     };
     if cancelled() {
