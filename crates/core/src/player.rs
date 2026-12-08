@@ -16,7 +16,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, OnceLock};
+use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -167,17 +167,46 @@ pub enum MpvEvent {
     Exited,
 }
 
-/// `--include` of a one-line config that turns off mpv's own Windows media session: the app shows one
-/// itself (the app's src/media_session.rs), and mpv's would be a second entry on the phone and in the
-/// flyout, even for hidden preloads. A config file, not `--media-controls=no`: mpv before 0.38 lacks the
-/// option, and an unknown option on the command line stops mpv, while one in an included file is skipped.
-pub(crate) fn quiet_session_arg() -> Option<String> {
-    static PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
-    let path = PATH.get_or_init(|| {
-        let p = std::env::temp_dir().join("daily-wisp-mpv.conf");
-        std::fs::write(&p, "media-controls=no\n").ok().map(|_| p)
-    });
-    path.as_ref().map(|p| format!("--include={}", p.display()))
+/// Options for every mpv the app starts (video and music) that some mpv versions lack. They go in a config
+/// file passed with `--include`, not on the command line: an unknown option on the command line stops
+/// mpv, while one in an included file is skipped.
+/// - `media-controls=no` (mpv 0.38+): mpv's own Windows media session off. The app shows one itself (the
+///   app's src/media_session.rs), and mpv's would be a second entry on the phone and in the flyout, even
+///   for hidden preloads.
+/// - `curl-enabled=no` (mpv 0.42+): https through ffmpeg again, not mpv's own curl reader. The options the
+///   app gives ffmpeg's reader (`stream-lavf-o`) do nothing in curl's, and without `request_size`
+///   googlevideo throttles YouTube streams: measured 8 Dec 2026 with mpv 0.42 on a 1080p video, first
+///   frame 9.1-9.3 s and 0.3 MiB in 10 s, against 0.2-0.3 s and ~14 MiB/s with this line.
+const INCLUDED_CONF: &str = "media-controls=no\ncurl-enabled=no\n";
+
+/// `--include` of `INCLUDED_CONF`, or None when the file can't be written. Checked at every mpv start, not
+/// once per run: a temp cleaner (Storage Sense, Disk Cleanup) can delete the file while the app is open, and
+/// mpv then starts without it, so YouTube plays throttled.
+pub(crate) fn include_arg() -> Option<String> {
+    // Linux shares its temp folder between users, where someone else's file of the same name could block
+    // this one or point it elsewhere. The runtime folder is the user's own.
+    let dir = std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|_| cfg!(unix))
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    include_arg_in(&dir)
+}
+
+fn include_arg_in(dir: &std::path::Path) -> Option<String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    // Named after its content and written only when it differs: copies of the app with the same options (an
+    // edition, a `--demo` run, a test run) share the file and never cut it short while one of their mpvs
+    // reads it, and a build with other options, older or newer, has a file of its own.
+    let mut hash = DefaultHasher::new();
+    INCLUDED_CONF.hash(&mut hash);
+    let path = dir.join(format!("daily-wisp-mpv-{:016x}.conf", hash.finish()));
+    if std::fs::read_to_string(&path).ok().as_deref() != Some(INCLUDED_CONF) {
+        if let Err(e) = std::fs::write(&path, INCLUDED_CONF) {
+            eprintln!("mpv starts without its options file, so YouTube may play throttled: {}: {e}", path.display());
+            return None;
+        }
+    }
+    Some(format!("--include={}", path.display()))
 }
 
 /// mpv's command line. `ipc` is the pipe or socket path. Without a URL mpv starts idle.
@@ -198,7 +227,7 @@ pub fn mpv_args(opts: &MpvOptions, url: Option<&str>, quality: Quality, ipc: &st
         "--script-opts=ytdl_hook-try_ytdl_first=yes,ytdl_hook-exclude=%6%%.m3u8".into(),
         format!("--demuxer-max-bytes={}MiB", opts.cache_mb),
     ];
-    args.extend(quiet_session_arg());
+    args.extend(include_arg());
     match &opts.cache_dir {
         Some(dir) => args.extend([
             "--cache-on-disk=yes".into(),
@@ -348,7 +377,7 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Size of each ranged read for YouTube streams the app resolved (youtube_play): small enough to stay
 /// clear of googlevideo's throttling of big ranges, big enough that the per-request latency (~0.45 s)
-/// costs little.
+/// costs little. An ffmpeg option, so it needs mpv's curl reader off (`INCLUDED_CONF`).
 const REQUEST_SIZE: u32 = 4 << 20;
 
 /// What mpv should open: a URL plus per-file options for `loadfile`.
@@ -738,6 +767,31 @@ mod tests {
         opts.config_dir = Some("skin".into());
         let a = mpv_args(&opts, None, Quality::Best, "pipe");
         assert!(a.contains(&"--config-dir=skin".to_string()));
+    }
+
+    #[test]
+    fn every_mpv_gets_the_included_options() {
+        // Without `curl-enabled=no`, mpv 0.42+ ignores `request_size` and YouTube streams crawl.
+        assert!(INCLUDED_CONF.lines().any(|l| l == "curl-enabled=no"));
+        assert!(INCLUDED_CONF.lines().any(|l| l == "media-controls=no"));
+        // A folder of the test's own, so a running app's file is left alone.
+        let dir = std::env::temp_dir().join(format!("daily-wisp-include-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let arg = include_arg_in(&dir).expect("options file written");
+        let path = PathBuf::from(arg.strip_prefix("--include=").unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), INCLUDED_CONF);
+        // Deleted by a temp cleaner, or damaged: the next mpv start writes it again.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(include_arg_in(&dir), Some(arg.clone()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), INCLUDED_CONF);
+        std::fs::write(&path, "").unwrap();
+        assert_eq!(include_arg_in(&dir), Some(arg));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), INCLUDED_CONF);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let include = include_arg().expect("options file written to the temp folder");
+        let opts = MpvOptions { mpv: "mpv".into(), wid: None, cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None };
+        assert!(mpv_args(&opts, None, Quality::Best, "pipe").contains(&include));
+        assert!(crate::audio::audio_args("pipe", 50).contains(&include));
     }
 
     #[test]
