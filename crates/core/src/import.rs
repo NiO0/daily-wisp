@@ -11,9 +11,12 @@
 //! - NewPipe JSON: `{"subscriptions": [{"url": ".../channel/UC..", "name": ".."}]}`.
 //! - Invidious JSON: `{"subscriptions": ["UC..", ..]}` (ids only; the first poll fills in the names).
 //! - Browser extensions: CSV, tab-separated rows (a spreadsheet-style copy) where the id may sit only inside
-//!   the channel link, or plain lines of links. Links by `@handle` carry no id and are left out.
+//!   the channel link, or plain lines of links. Links by `@handle` carry no id and are left out; a list with
+//!   nothing else says how many handles it has (`ImportError::NoChannels`).
 //!   The app's own Firefox exporter should write Takeout's CSV: `Channel Id,Channel Url,Channel Title`.
+//! - Any of these re-saved as UTF-16: Excel's "Unicode Text", PowerShell 5.1's `>` and `Out-File`.
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
@@ -36,8 +39,9 @@ pub enum ImportError {
     /// A ZIP with no file that lists channels. `files` is how many files it held, for the error message
     /// ("this archive has 214 files but no subscriptions": the user ticked more than subscriptions).
     NoSubscriptions { files: usize },
-    /// A single file that lists no channels.
-    NoChannels,
+    /// A single file (or pasted list) that lists no channels. `handles` counts the channels it names by
+    /// `@handle` alone, which can't be imported (an extension export without ids).
+    NoChannels { handles: usize },
     Unreadable(String),
 }
 
@@ -48,7 +52,11 @@ impl std::fmt::Display for ImportError {
                 let s = if *files == 1 { "" } else { "s" };
                 write!(f, "The archive has {files} file{s} but no subscriptions list.")
             }
-            ImportError::NoChannels => write!(f, "The file lists no YouTube channels."),
+            ImportError::NoChannels { handles: 0 } => write!(f, "The file lists no YouTube channels."),
+            ImportError::NoChannels { handles } => {
+                let s = if *handles == 1 { "" } else { "s" };
+                write!(f, "The file names {handles} channel{s} by @handle only, without channel IDs.")
+            }
             ImportError::Unreadable(e) => write!(f, "Couldn't read the file: {e}"),
         }
     }
@@ -94,11 +102,16 @@ pub fn read_subscriptions(path: &Path) -> Result<ImportFile, ImportError> {
         return read_zip(path);
     }
     let bytes = read_limited(std::fs::File::open(path).map_err(unreadable)?)?;
-    let channels = parse(&bytes);
-    if channels.is_empty() {
-        return Err(ImportError::NoChannels);
-    }
     let source = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    list_of(source, &decode(&bytes))
+}
+
+/// The channels in `text`, or why there are none.
+fn list_of(source: String, text: &str) -> Result<ImportFile, ImportError> {
+    let channels = parse_str(text);
+    if channels.is_empty() {
+        return Err(ImportError::NoChannels { handles: count_handles(text) });
+    }
     Ok(ImportFile { source, channels })
 }
 
@@ -139,16 +152,77 @@ fn read_limited(r: impl Read) -> Result<Vec<u8>, ImportError> {
 
 /// A list pasted from the clipboard (browser extensions that copy the list instead of saving a file).
 pub fn parse_text(text: &str) -> Result<ImportFile, ImportError> {
-    let channels = parse(text.as_bytes());
-    if channels.is_empty() {
-        return Err(ImportError::NoChannels);
-    }
-    Ok(ImportFile { source: "Pasted list".into(), channels })
+    list_of("Pasted list".into(), text)
 }
 
 /// Channels listed in one file, in file order, without duplicates. Empty if it is not a subscriptions list.
 pub fn parse(bytes: &[u8]) -> Vec<ImportedChannel> {
-    let text = String::from_utf8_lossy(bytes);
+    parse_str(&decode(bytes))
+}
+
+/// A file's text: UTF-16 when it starts with a UTF-16 byte order mark or looks like UTF-16 without one,
+/// else UTF-8 (invalid bytes replaced; a UTF-8 BOM is dropped by `parse_str`).
+fn decode(bytes: &[u8]) -> Cow<'_, str> {
+    let utf16 = |body: &[u8], big_endian: bool| -> Cow<'_, str> {
+        let units = body.as_chunks::<2>().0.iter().map(|&pair| {
+            if big_endian { u16::from_be_bytes(pair) } else { u16::from_le_bytes(pair) }
+        });
+        char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect::<String>().into()
+    };
+    match bytes {
+        [0xFF, 0xFE, body @ ..] => utf16(body, false),
+        [0xFE, 0xFF, body @ ..] => utf16(body, true),
+        _ => match utf16_without_bom(bytes) {
+            Some(big_endian) => utf16(bytes, big_endian),
+            None => String::from_utf8_lossy(bytes),
+        },
+    }
+}
+
+/// Some(big endian) when the start of `bytes` reads as UTF-16 without a byte order mark. A subscriptions
+/// list is mostly ASCII (ids, links), which in UTF-16 is a zero byte in most pairs, always on the same side;
+/// UTF-8 text has no zero bytes at all.
+fn utf16_without_bom(bytes: &[u8]) -> Option<bool> {
+    let head = &bytes[..bytes.len().min(512) & !1];
+    let pairs = head.len() / 2;
+    let zeros = |side: usize| head.iter().skip(side).step_by(2).filter(|&&b| b == 0).count();
+    let (first, second) = (zeros(0), zeros(1));
+    if pairs < 2 {
+        None
+    } else if second * 2 > pairs && first == 0 {
+        Some(false)
+    } else if first * 2 > pairs && second == 0 {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+/// Distinct channels named by `@handle`: `youtube.com/@name` links, or a field that is just `@name`
+/// (start of the text, after a separator, a space or a quote). A handle is 3-30 letters, digits, `_`, `-`
+/// or `.`; an e-mail address is not one.
+fn count_handles(text: &str) -> usize {
+    let starts_field = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';');
+    let mut seen = HashSet::new();
+    for (at, _) in text.match_indices('@') {
+        let before = &text[..at];
+        let link = before.get(before.len().saturating_sub(12)..).is_some_and(|s| s.eq_ignore_ascii_case("youtube.com/"));
+        if !link && !before.chars().next_back().is_none_or(starts_field) {
+            continue;
+        }
+        let name: String = text[at + 1..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            .flat_map(char::to_lowercase)
+            .collect();
+        if (3..=30).contains(&name.chars().count()) {
+            seen.insert(name);
+        }
+    }
+    seen.len()
+}
+
+fn parse_str(text: &str) -> Vec<ImportedChannel> {
     let text = text.trim_start_matches('\u{feff}').trim_start();
     let found = if text.starts_with('<') {
         parse_opml(text)
@@ -325,7 +399,50 @@ mod tests {
         // JSON with extension-style keys.
         let json = format!(r#"[{{"channelTitle":"T","channelUrl":"https://www.youtube.com/channel/{A}"}}]"#);
         assert_eq!(ids(&parse(json.as_bytes())), [(A, "T")]);
-        assert_eq!(parse_text("nothing here"), Err(ImportError::NoChannels));
+        assert_eq!(parse_text("nothing here"), Err(ImportError::NoChannels { handles: 0 }));
+    }
+
+    fn utf16(text: &str, big_endian: bool, bom: bool) -> Vec<u8> {
+        let units = bom.then_some(0xFEFF).into_iter().chain(text.encode_utf16());
+        units.flat_map(|u| if big_endian { u.to_be_bytes() } else { u.to_le_bytes() }).collect()
+    }
+
+    #[test]
+    fn utf16_files() {
+        // Excel's "Unicode Text" (tab-separated, UTF-16 LE with a BOM) and the other UTF-16 forms.
+        let takeout = format!(
+            "Channel Id\tChannel Url\tChannel Title\r\n{A}\thttp://www.youtube.com/channel/{A}\tKurzgesagt – Ünïcode\r\n\
+             {B}\thttp://www.youtube.com/channel/{B}\tJeff Nippard\r\n"
+        );
+        for (big_endian, bom) in [(false, true), (true, true), (false, false), (true, false)] {
+            assert_eq!(
+                ids(&parse(&utf16(&takeout, big_endian, bom))),
+                [(A, "Kurzgesagt – Ünïcode"), (B, "Jeff Nippard")],
+                "big endian {big_endian}, BOM {bom}"
+            );
+        }
+        // UTF-8 stays UTF-8, accents included (no zero bytes, so never taken for UTF-16).
+        let csv = format!("{A},http://www.youtube.com/channel/{A},Ünïcode\n");
+        assert_eq!(ids(&parse(csv.as_bytes())), [(A, "Ünïcode")]);
+    }
+
+    #[test]
+    fn handle_only_lists_say_how_many_handles() {
+        // Links and bare handles, one repeated in another case; an e-mail address and a lone @ are not handles.
+        let csv = "Name,URL,Handle\n\
+                   Kurzgesagt,https://www.youtube.com/@kurzgesagt,@kurzgesagt\n\
+                   Jeff,https://m.youtube.com/@JeffNippard,\n\
+                   Contact,mail me at someone@example.com,\n\
+                   Tom @ Home,,@KURZGESAGT\n";
+        assert_eq!(parse_text(csv), Err(ImportError::NoChannels { handles: 2 }));
+        let path = std::env::temp_dir().join(format!("mf-import-handles-{}.csv", std::process::id()));
+        std::fs::write(&path, utf16(csv, false, true)).unwrap();
+        let got = read_subscriptions(&path);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(got, Err(ImportError::NoChannels { handles: 2 }));
+        // A list with ids imports them, whatever handles sit beside them.
+        let mixed = format!("{csv}Kurz,https://www.youtube.com/channel/{A}\n");
+        assert_eq!(ids(&parse_text(&mixed).unwrap().channels), [(A, "Kurz")]);
     }
 
     #[test]
