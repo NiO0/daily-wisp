@@ -393,7 +393,9 @@ mod tests {
 
     #[test]
     fn source_names_the_entry_and_the_zip() {
-        let zip = std::path::Path::new(r"C:\Downloads\takeout-001.zip");
+        // Built with this system's separator: a Windows path is one file name to Linux.
+        let zip = std::path::Path::new("Downloads").join("takeout-001.zip");
+        let zip = zip.as_path();
         assert_eq!(source_label(zip, "Takeout/YouTube/subscriptions/subscriptions.csv"), "subscriptions.csv in takeout-001.zip");
         assert_eq!(source_label(std::path::Path::new("subs.opml"), "subs.opml"), "subs.opml");
     }

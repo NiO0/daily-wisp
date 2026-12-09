@@ -34,7 +34,8 @@ jobs:
             desktop-file-utils file
 
       - name: Tests
-        run: cargo test --workspace
+        # Every crate's tests, not only up to the first failing one.
+        run: cargo test --workspace --no-fail-fast
 
       - name: Release build
         run: cargo build --release -p daily-wisp
