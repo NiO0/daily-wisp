@@ -38,7 +38,7 @@ export global YtImport {
     in-out property <int> method;
     // A file is being dragged over the window (a drop anywhere in it imports the file).
     in property <bool> drag-over;
-    // The app's own Firefox exporter is not published yet; its link says "coming soon" until then.
+    // The app's own Firefox exporter has a link (`FIREFOX_EXTENSION_URL`); without one it says "coming soon".
     in property <bool> firefox-ready;
     callback pick-file();
     // Same as picking this file in the dialog (`--import <file>`, or a file dropped on the window).
