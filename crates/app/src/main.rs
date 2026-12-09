@@ -353,6 +353,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let low_memory = settings_view::low_memory(&store);
     settings_view::select_renderer(low_memory)?;
     let ui = MainWindow::new()?;
+    // Linux: the window's app id (Wayland) / WM_CLASS (X11) names its menu entry (crates/app/linux/*.desktop),
+    // so the desktop shows its icon and name and groups it with the launcher. Before the window is shown.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    if let Err(e) = slint::set_xdg_app_id(if media { "daily-wisp-media" } else { "daily-wisp" }) {
+        eprintln!("app id: {e}");
+    }
     if media {
         ui.global::<Modules>().set_media_only(true);
         ui.set_page(1);

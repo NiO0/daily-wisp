@@ -5,6 +5,9 @@
 //!
 //! Everything runs on the UI thread except the button event, which Windows raises on a thread of its
 //! own and which hops back through `slint::invoke_from_event_loop`.
+//!
+//! On Linux the same hub drives an MPRIS player instead (`imp` below): the desktop's media controls, the
+//! media keys and KDE Connect.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -232,7 +235,110 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+/// Linux: MPRIS over the session bus, which GNOME's and KDE's media controls, the media keys and KDE Connect
+/// read. The player lives on a thread of its own (mpris-server's player is not Send) with a small local
+/// executor; `show` sends it what to show, and its buttons come back through `on`, like Windows' events.
+#[cfg(target_os = "linux")]
+mod imp {
+    use std::rc::Rc;
+
+    use mpris_server::{Metadata, PlaybackStatus, Player, TrackId};
+    use slint::ComponentHandle;
+
+    use super::{Button, NowPlaying, Source};
+    use crate::{MainWindow, Modules};
+
+    /// What to show, and whether the title, artist or picture changed (else only the state is sent).
+    type Update = (Option<NowPlaying>, bool);
+
+    pub struct Session {
+        tx: async_channel::Sender<Update>,
+    }
+
+    impl Session {
+        pub fn new(ui: &MainWindow, on: impl Fn(Button) + Send + 'static) -> Option<Self> {
+            // The menu entry the desktop shows the app's name and icon from (crates/app/linux).
+            let entry = if ui.global::<Modules>().get_media_only() { "daily-wisp-media" } else { "daily-wisp" };
+            let (tx, rx) = async_channel::unbounded::<Update>();
+            std::thread::Builder::new()
+                .name("mpris".into())
+                .spawn(move || futures_lite::future::block_on(serve(entry, Rc::new(on), rx)))
+                .ok()?;
+            Some(Session { tx })
+        }
+
+        pub fn show(&self, now: Option<(Source, &NowPlaying)>, display_changed: bool) {
+            let _ = self.tx.try_send((now.map(|(_, n)| n.clone()), display_changed));
+        }
+    }
+
+    async fn serve(entry: &'static str, on: Rc<dyn Fn(Button)>, rx: async_channel::Receiver<Update>) {
+        // One name per process (the spec's `.instance<pid>`), so both editions can run at once.
+        let name = format!("daily_wisp.instance{}", std::process::id());
+        let player = match Player::builder(&name)
+            .identity(if entry == "daily-wisp" { "Daily Wisp" } else { "Daily Wisp Media" })
+            .desktop_entry(entry)
+            .can_play(true)
+            .can_pause(true)
+            .can_control(true)
+            .build()
+            .await
+        {
+            Ok(player) => player,
+            Err(e) => {
+                eprintln!("media controls (MPRIS): {e}");
+                return;
+            }
+        };
+        let press = |b: Button| {
+            let on = on.clone();
+            move |_: &Player| on(b)
+        };
+        player.connect_play(press(Button::Play));
+        player.connect_pause(press(Button::Pause));
+        player.connect_stop(press(Button::Stop));
+        player.connect_next(press(Button::Next));
+        player.connect_previous(press(Button::Previous));
+        player.connect_play_pause({
+            let on = on.clone();
+            move |p: &Player| on(if p.playback_status() == PlaybackStatus::Playing { Button::Pause } else { Button::Play })
+        });
+        let updates = async {
+            let mut track = 0u64;
+            while let Ok((now, display_changed)) = rx.recv().await {
+                apply(&player, now, display_changed, &mut track).await;
+            }
+        };
+        futures_lite::future::or(player.run(), updates).await;
+    }
+
+    async fn apply(player: &Player, now: Option<NowPlaying>, display_changed: bool, track: &mut u64) {
+        let Some(now) = now else {
+            let _ = player.set_playback_status(PlaybackStatus::Stopped).await;
+            let _ = player.set_metadata(Metadata::new()).await;
+            let _ = player.set_can_go_next(false).await;
+            let _ = player.set_can_go_previous(false).await;
+            return;
+        };
+        if display_changed {
+            *track += 1;
+            let mut m = Metadata::builder().title(now.title.clone()).artist([now.artist.clone()]);
+            if let Ok(id) = TrackId::try_from(format!("/org/dailywisp/track/{track}")) {
+                m = m.trackid(id);
+            }
+            if !now.thumb.is_empty() {
+                m = m.art_url(now.thumb.clone());
+            }
+            let _ = player.set_metadata(m.build()).await;
+        }
+        let status = if now.playing { PlaybackStatus::Playing } else { PlaybackStatus::Paused };
+        let _ = player.set_playback_status(status).await;
+        let _ = player.set_can_go_next(now.can_skip).await;
+        let _ = player.set_can_go_previous(now.can_skip).await;
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 mod imp {
     use super::{Button, NowPlaying, Source};
     use crate::MainWindow;

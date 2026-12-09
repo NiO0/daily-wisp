@@ -6,5 +6,6 @@ Comment=YouTube, Twitch and music only
 Exec=daily-wisp --media
 Icon=daily-wisp
 Terminal=false
+StartupWMClass=daily-wisp-media
 Categories=AudioVideo;Video;
 Keywords=YouTube;Twitch;feed;music;

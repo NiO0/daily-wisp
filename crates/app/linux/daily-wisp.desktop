@@ -6,5 +6,6 @@ Comment=YouTube, Twitch and music feeds with a daily planner
 Exec=daily-wisp
 Icon=daily-wisp
 Terminal=false
+StartupWMClass=daily-wisp
 Categories=AudioVideo;Video;
 Keywords=YouTube;Twitch;feed;planner;music;

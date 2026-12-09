@@ -656,9 +656,18 @@ fn os_country() -> Option<String> {
     let n = unsafe { GetUserDefaultGeoName(buf.as_mut_ptr(), buf.len() as i32) };
     (n > 1).then(|| String::from_utf16_lossy(&buf[..n as usize - 1]))
 }
+/// The region of the locale as an ISO code: LC_ALL, then LC_TIME (the region's formats, which desktops set
+/// on their own), then LANG; the first with a region counts ("ar_EG.UTF-8" → "EG"; "C.UTF-8" has none).
 #[cfg(not(windows))]
 fn os_country() -> Option<String> {
-    None
+    ["LC_ALL", "LC_TIME", "LANG"].into_iter().find_map(|k| locale_region(&std::env::var(k).ok()?))
+}
+
+/// "en_US.UTF-8", "sr_RS@latin" → "US", "RS". None without a two-letter region.
+#[cfg_attr(windows, allow(dead_code))]
+fn locale_region(locale: &str) -> Option<String> {
+    let region = locale.split(['.', '@']).next()?.split_once('_')?.1;
+    (region.len() == 2 && region.chars().all(|c| c.is_ascii_alphabetic())).then(|| region.to_ascii_uppercase())
 }
 
 /// The country picker, the first guess from the OS region (only while nobody chose), and the first
@@ -874,6 +883,19 @@ mod tests {
 
     fn d(m: Month, day: u8) -> Date {
         Date::from_calendar_date(2026, m, day).unwrap()
+    }
+
+    #[test]
+    fn region_from_a_locale() {
+        assert_eq!(locale_region("ar_EG.UTF-8").as_deref(), Some("EG"));
+        assert_eq!(locale_region("en_us").as_deref(), Some("US"));
+        assert_eq!(locale_region("sr_RS@latin").as_deref(), Some("RS"));
+        assert_eq!(locale_region("de_DE.UTF-8@euro").as_deref(), Some("DE"));
+        // No region, or not a two-letter one.
+        assert_eq!(locale_region("C.UTF-8"), None);
+        assert_eq!(locale_region("POSIX"), None);
+        assert_eq!(locale_region("es_419.UTF-8"), None);
+        assert_eq!(locale_region(""), None);
     }
 
     #[test]

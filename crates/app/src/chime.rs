@@ -1,6 +1,7 @@
 //! The focus timer's start sounds: a bright rising pair of bell notes when a focus (work) phase starts,
 //! a softer falling pair when a break starts. Made in code as small WAV files (no assets) and played
-//! through Windows' PlaySound, so they never touch the music player's mpv or interrupt a song.
+//! through Windows' PlaySound (on Linux by the system's sound player, `play`), so they never touch the music
+//! player's mpv or interrupt a song.
 
 use std::sync::OnceLock;
 
@@ -81,7 +82,41 @@ pub fn play(c: Chime) {
         PlaySoundW(wav.as_ptr() as *const u16, std::ptr::null_mut(), SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
     }
 }
-#[cfg(not(windows))]
+/// Plays without waiting; a newer chime cuts off the one still playing. Linux and other Unix: the WAV is
+/// written once per run to the temp folder and played by the first sound player installed (PipeWire's
+/// pw-play, PulseAudio's paplay, ALSA's aplay); with none of them it stays silent.
+#[cfg(unix)]
+pub fn play(c: Chime) {
+    use std::process::{Child, Command, Stdio};
+    use std::sync::Mutex;
+    static PLAYING: Mutex<Option<Child>> = Mutex::new(None);
+    static FOCUS_FILE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    static BREAK_FILE: OnceLock<Option<std::path::PathBuf>> = OnceLock::new();
+    let (cell, name) = match c {
+        Chime::Focus => (&FOCUS_FILE, "focus"),
+        Chime::Break => (&BREAK_FILE, "break"),
+    };
+    let file = cell.get_or_init(|| {
+        let path = std::env::temp_dir().join(format!("daily-wisp-chime-{name}-{}.wav", std::process::id()));
+        std::fs::write(&path, bytes(c)).ok().map(|()| path)
+    });
+    let Some(file) = file else { return };
+    let mut playing = PLAYING.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(mut old) = playing.take() {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
+    const PLAYERS: [(&str, &[&str]); 3] = [("pw-play", &[]), ("paplay", &[]), ("aplay", &["-q"])];
+    for (program, args) in PLAYERS {
+        let started = Command::new(program).args(args).arg(file).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        if let Ok(child) = started {
+            *playing = Some(child);
+            return;
+        }
+    }
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn play(_c: Chime) {}
 
 #[cfg(test)]

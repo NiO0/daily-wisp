@@ -562,9 +562,11 @@ pub fn path_with_ytdlp() -> Option<OsString> {
 // unpacks itself into the temp folder on every run, which took 3.2-3.4 s before it did anything; the
 // folder build starts in 0.7 s (4.5 s once, the first time Windows sees its files), and a video lookup
 // (`-J`) took 2.6 s instead of ~5 s [measured 6 Dec 2026]. It can't update itself (`-U`), so the app
-// downloads each new release (`install_own`).
+// downloads each new release (`install_own`). On Linux it is `yt-dlp_linux.zip`: distro packages of yt-dlp
+// are often too old for YouTube, and the standalone `yt-dlp_linux` also unpacks itself on every run.
 //
 // Layout: `<dir>\<release>\yt-dlp.exe` (with `_internal\`), and `<dir>\current` naming the release in use.
+// On Linux `<dir>/<release>/yt-dlp_linux`, with a `yt-dlp` symlink to it (`link_as_ytdlp`).
 // A new release unpacks into its own folder and `current` switches to it with one rename, so a yt-dlp
 // still running from the old folder is never pulled from under it. Old folders are deleted at a later
 // check (`remove_old`), when nothing started before the switch is still running.
@@ -580,15 +582,20 @@ pub fn set_own_dir(dir: PathBuf) {
     let _ = OWN_DIR.set(dir);
 }
 
-/// The release asset with yt-dlp's folder build for this system. Windows only, where the app is tested.
-fn folder_asset() -> Option<&'static str> {
-    if !cfg!(windows) {
-        return None;
-    }
-    match std::env::consts::ARCH {
-        "x86_64" => Some("yt-dlp_win.zip"),
-        "aarch64" => Some("yt-dlp_win_arm64.zip"),
-        "x86" => Some("yt-dlp_win_x86.zip"),
+/// The release asset with yt-dlp's folder build for this system, and the program's name inside it.
+fn folder_asset() -> Option<(&'static str, &'static str)> {
+    folder_asset_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
+fn folder_asset_for(os: &str, arch: &str) -> Option<(&'static str, &'static str)> {
+    match (os, arch) {
+        ("windows", "x86_64") => Some(("yt-dlp_win.zip", EXE)),
+        ("windows", "aarch64") => Some(("yt-dlp_win_arm64.zip", EXE)),
+        ("windows", "x86") => Some(("yt-dlp_win_x86.zip", EXE)),
+        // The glibc build (the app's Linux packages need glibc too): `yt-dlp_linux` next to `_internal/`,
+        // with its unix mode in the zip, which `extract` applies [listed 9 Dec 2026]. Only x86_64 is checked;
+        // the app builds for no other Linux yet.
+        ("linux", "x86_64") => Some(("yt-dlp_linux.zip", "yt-dlp_linux")),
         _ => None,
     }
 }
@@ -643,7 +650,7 @@ const STALE_LOCK: Duration = Duration::from_secs(900);
 #[cfg(feature = "http")]
 pub fn install_own() -> Result<String, String> {
     let dir = OWN_DIR.get().ok_or("the app has no folder for yt-dlp")?;
-    let asset = folder_asset().ok_or("yt-dlp has no folder build for this system")?;
+    let (asset, program) = folder_asset().ok_or("yt-dlp has no folder build for this system")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("couldn't create {}: {e}", dir.display()))?;
     // Both editions of the app can start at once and share this folder: one installs, the other leaves it.
     let lock = dir.join("install.lock");
@@ -652,13 +659,13 @@ pub fn install_own() -> Result<String, String> {
         let _ = std::fs::remove_file(&lock);
     }
     std::fs::OpenOptions::new().write(true).create_new(true).open(&lock).map_err(|_| "another copy of the app is installing yt-dlp")?;
-    let result = install_locked(dir, asset);
+    let result = install_locked(dir, asset, program);
     let _ = std::fs::remove_file(&lock);
     result
 }
 
 #[cfg(feature = "http")]
-fn install_locked(dir: &Path, asset: &str) -> Result<String, String> {
+fn install_locked(dir: &Path, asset: &str, program: &str) -> Result<String, String> {
     remove_old(dir);
     let http = crate::http::HttpFetcher::with_timeout(DOWNLOAD_TIMEOUT);
     let page = http.final_url(LATEST).map_err(|e| format!("couldn't reach GitHub: {e}"))?;
@@ -674,6 +681,7 @@ fn install_locked(dir: &Path, asset: &str) -> Result<String, String> {
     zip::ZipArchive::new(std::io::Cursor::new(zip))
         .and_then(|mut z| z.extract(&folder))
         .map_err(|e| format!("couldn't unpack yt-dlp {release}: {e}"))?;
+    link_as_ytdlp(&folder, program).map_err(|e| format!("couldn't set up yt-dlp {release}: {e}"))?;
     // Windows' virus check reads every new file on the first start (4.5 s once [measured]): this pays it
     // instead of the first video. A copy that doesn't start is not switched to.
     let mut first = Command::new(folder.join(EXE));
@@ -689,6 +697,24 @@ fn install_locked(dir: &Path, asset: &str) -> Result<String, String> {
         .and_then(|()| std::fs::rename(&tmp, dir.join(CURRENT)))
         .map_err(|e| format!("couldn't switch to yt-dlp {release}: {e}"))?;
     Ok(release)
+}
+
+/// Makes the unpacked program answer to `yt-dlp` (`EXE`), the name the app looks for and mpv's ytdl hook runs
+/// from PATH: Linux's folder build calls it `yt-dlp_linux`, so a `yt-dlp` symlink is added next to it (it keeps
+/// its own name and folder, which it finds `_internal/` from). Nothing to do when the names match (Windows).
+#[cfg(feature = "http")]
+fn link_as_ytdlp(folder: &Path, program: &str) -> std::io::Result<()> {
+    if program == EXE {
+        return Ok(());
+    }
+    #[cfg(unix)]
+    match std::os::unix::fs::symlink(program, folder.join(EXE)) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    #[cfg(not(unix))]
+    std::fs::copy(folder.join(program), folder.join(EXE))?;
+    Ok(())
 }
 
 /// Deletes release folders other than the one in use. It runs before a switch, never after, so a folder
@@ -773,6 +799,32 @@ mod tests {
         let _ = child.wait();
         let _ = out.join();
         assert!(start.elapsed() < Duration::from_secs(5), "ping outlived the kill");
+    }
+
+    #[test]
+    fn folder_builds_per_system() {
+        assert_eq!(folder_asset_for("windows", "x86_64").map(|a| a.0), Some("yt-dlp_win.zip"));
+        assert_eq!(folder_asset_for("windows", "aarch64").map(|a| a.0), Some("yt-dlp_win_arm64.zip"));
+        assert_eq!(folder_asset_for("linux", "x86_64"), Some(("yt-dlp_linux.zip", "yt-dlp_linux")));
+        assert_eq!(folder_asset_for("linux", "aarch64"), None);
+        assert_eq!(folder_asset_for("macos", "aarch64"), None);
+    }
+
+    #[cfg(all(unix, feature = "http"))]
+    #[test]
+    fn linux_build_answers_to_ytdlp() {
+        let folder = std::env::temp_dir().join(format!("mf-ytdlp-link-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("yt-dlp_linux"), b"#!/bin/sh\n").unwrap();
+        link_as_ytdlp(&folder, "yt-dlp_linux").unwrap();
+        // Again, as when a release folder is unpacked a second time.
+        link_as_ytdlp(&folder, "yt-dlp_linux").unwrap();
+        let link = folder.join(EXE);
+        let target = std::fs::read_link(&link);
+        let is_file = link.is_file();
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(target.unwrap(), PathBuf::from("yt-dlp_linux"));
+        assert!(is_file);
     }
 
     #[test]

@@ -200,6 +200,11 @@ pub fn install(
     let rows = Rc::new(VecModel::<TwRow>::default());
     let g = ui.global::<TwFeed>();
     g.set_rows(ModelRc::from(rows.clone()));
+    // The connect text names where secret.rs keeps the login (Windows Credential Manager by default).
+    #[cfg(target_os = "linux")]
+    g.set_login_store("your desktop’s keyring".into());
+    #[cfg(not(any(windows, target_os = "linux")))]
+    g.set_login_store("the app’s data".into());
     let saved = store.setting(CLIENT_ID_KEY).ok().flatten().filter(|c| !c.is_empty());
     let client_id = saved.clone().or_else(|| (!BUNDLED_CLIENT_ID.is_empty()).then(|| BUNDLED_CLIENT_ID.to_string()));
     g.set_client_id(saved.unwrap_or_default().into());

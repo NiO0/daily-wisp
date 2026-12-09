@@ -30,6 +30,8 @@ export struct ChannelResultData {
 
 export global TwFeed {
     in property <[TwRow]> rows;
+    // Where the login is kept, for the connect text (src/secret.rs; Linux sets the keyring).
+    in property <string> login-store: "Windows Credential Manager";
     // 0 all, 1 live, 2 unwatched
     in property <int> chip;
     in property <int> live-count;
@@ -209,7 +211,7 @@ export component TwitchFirstRun inherits Rectangle {
                 width: min(640px, root.width - 40px);
                 text: TwFeed.account == 0
                     ? "Twitch asks every app for its own Client ID. Registering is free and takes about 2 minutes, and there is no secret to keep. You do this once."
-                    : "Connect once with a code. The app may read the channels you follow, nothing else, and keeps the login in Windows Credential Manager.";
+                    : "Connect once with a code. The app may read the channels you follow, nothing else, and keeps the login in \{TwFeed.login-store}.";
                 horizontal-alignment: center;
                 wrap: word-wrap;
                 color: Theme.c.text-secondary;

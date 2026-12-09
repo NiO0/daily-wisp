@@ -1,8 +1,10 @@
 //! Secrets in the OS credential store (handover 3.7: the Twitch token never goes into the database).
 //!
-//! Windows: a generic credential in Credential Manager, local to this machine and user. Other systems have
-//! no store wired up yet, so there the secret falls back to the settings table (plain text in the app's
-//! database file); a Secret Service backend is the follow-up for Linux.
+//! Windows: a generic credential in Credential Manager, local to this machine and user. Linux: the desktop's
+//! keyring through the Secret Service API (GNOME Keyring, KWallet; oo7), which may ask the user to unlock it.
+//! Where there is no keyring (no Secret Service, no session bus) and on other systems, the secret falls back
+//! to the settings table (plain text in the app's database file); on Linux it moves into the keyring once
+//! there is one.
 
 use daily_wisp_core::Store;
 
@@ -85,17 +87,92 @@ pub fn delete(_store: &Store, name: &str) {
     imp::delete(&format!("DailyWisp/{name}"));
 }
 
+/// The Secret Service (Linux), item by item: attributes `application=daily-wisp`, `name=<name>`. Each call
+/// opens its own connection (a login is read or written a few times a day). None / false when there is no
+/// keyring to use.
+#[cfg(target_os = "linux")]
+mod keyring {
+    use futures_lite::future::block_on;
+
+    fn attributes(name: &str) -> Vec<(&'static str, &str)> {
+        vec![("application", "daily-wisp"), ("name", name)]
+    }
+
+    async fn open() -> Option<oo7::Keyring> {
+        let keyring = oo7::Keyring::new().await.ok()?;
+        // A locked keyring asks the user to unlock it, in the desktop's own dialog.
+        keyring.unlock().await.ok()?;
+        Some(keyring)
+    }
+
+    pub fn load(name: &str) -> Option<String> {
+        block_on(async {
+            let item = open().await?.search_items(&attributes(name)).await.ok()?.into_iter().next()?;
+            String::from_utf8(item.secret().await.ok()?.as_bytes().to_vec()).ok()
+        })
+    }
+
+    pub fn save(name: &str, value: &str) -> bool {
+        block_on(async {
+            let Some(keyring) = open().await else { return false };
+            keyring.create_item(&format!("Daily Wisp: {name}"), &attributes(name), value, true).await.is_ok()
+        })
+    }
+
+    pub fn delete(name: &str) {
+        block_on(async {
+            if let Some(keyring) = open().await {
+                let _ = keyring.delete(&attributes(name)).await;
+            }
+        });
+    }
+}
+
+/// The settings table: where there is no OS store, or (Linux) no keyring to use.
 #[cfg(not(windows))]
+mod db {
+    use daily_wisp_core::Store;
+
+    pub fn load(store: &Store, name: &str) -> Option<String> {
+        store.setting(&format!("secret_{name}")).ok().flatten().filter(|v| !v.is_empty())
+    }
+
+    pub fn save(store: &Store, name: &str, value: &str) -> bool {
+        store.set_setting(&format!("secret_{name}"), value).is_ok()
+    }
+
+    pub fn delete(store: &Store, name: &str) {
+        let _ = store.set_setting(&format!("secret_{name}"), "");
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub fn load(store: &Store, name: &str) -> Option<String> {
-    store.setting(&format!("secret_{name}")).ok().flatten().filter(|v| !v.is_empty())
+    if let Some(v) = keyring::load(name) {
+        return Some(v);
+    }
+    // Kept in the database while there was no keyring: into the keyring once there is one.
+    let v = db::load(store, name)?;
+    if keyring::save(name, &v) {
+        db::delete(store, name);
+    }
+    Some(v)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn save(store: &Store, name: &str, value: &str) -> bool {
-    store.set_setting(&format!("secret_{name}"), value).is_ok()
+    if keyring::save(name, value) {
+        db::delete(store, name);
+        return true;
+    }
+    db::save(store, name, value)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 pub fn delete(store: &Store, name: &str) {
-    let _ = store.set_setting(&format!("secret_{name}"), "");
+    keyring::delete(name);
+    db::delete(store, name);
 }
+
+#[cfg(not(any(windows, target_os = "linux")))]
+pub use db::{delete, load, save};

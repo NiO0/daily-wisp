@@ -170,9 +170,16 @@ fn work_area(ui: &MainWindow) -> Option<(i32, i32)> {
     }
 }
 
+/// The monitor the window is on, less a share for the desktop's panels (winit doesn't know their size), in
+/// physical pixels. None before the window exists, on another backend, or where the system doesn't say
+/// (some Wayland compositors).
 #[cfg(not(windows))]
-fn work_area(_ui: &MainWindow) -> Option<(i32, i32)> {
-    None
+fn work_area(ui: &MainWindow) -> Option<(i32, i32)> {
+    use slint::winit_030::WinitWindowAccessor;
+    let size = ui.window().with_winit_window(|w| w.current_monitor().map(|m| m.size()))??;
+    let (w, h) = (i32::try_from(size.width).ok()?, i32::try_from(size.height).ok()?);
+    // GNOME's top bar, KDE's panel or a dock: about a sixteenth of the height.
+    Some((w, h - h / 16))
 }
 
 /// The Modules card, in its order (`ModuleRow.index`): id, name, what it adds.

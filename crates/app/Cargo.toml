@@ -43,6 +43,16 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# Linux desktop integration over D-Bus: the Twitch login in the desktop's keyring (Secret Service, src/secret.rs)
+# and the media keys / desktop media controls (MPRIS, src/media_session.rs). These versions use the zbus 5 and
+# ashpd 0.11 already in the tree (newer ones moved to zbus 6, which would build a second D-Bus stack).
+# async-channel and futures-lite (already in the tree) carry updates to the MPRIS thread and run it.
+[target.'cfg(target_os = "linux")'.dependencies]
+oo7 = { version = "0.4.3", default-features = false, features = ["async-std", "native_crypto"] }
+mpris-server = "0.10.0"
+async-channel = "2"
+futures-lite = "2"
+
 [build-dependencies]
 serde_json = "1"
 slint-build = "1"

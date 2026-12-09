@@ -8,6 +8,9 @@
 //! into the app's own folder (`ytdlp::install_own`, no permission needed; winget's `yt-dlp.yt-dlp` if that
 //! fails). Both are found without a restart. While one is missing, a light timer looks again every few
 //! seconds, so an install made some other way shows up by itself.
+//!
+//! Outside Windows (Linux) there is no winget, and installing mpv needs root: Install downloads yt-dlp's
+//! folder build first, then says which package manager command installs mpv (`mpv_command`).
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,12 +34,53 @@ const YTDLP: (&str, &str) = ("yt-dlp.yt-dlp", "yt-dlp");
 const RECHECK: Duration = Duration::from_secs(3);
 
 /// The line under the title while something is missing.
-fn missing_text(mpv: bool, ytdlp: bool) -> &'static str {
+#[cfg(windows)]
+fn missing_text(mpv: bool, ytdlp: bool) -> String {
     match (mpv, ytdlp) {
         (false, false) => "Not installed. Videos play in mpv, a free player, and YouTube needs yt-dlp. Install sets up both.",
         (false, true) => "mpv isn’t installed. YouTube and Twitch videos play in mpv, a free player.",
         _ => "yt-dlp isn’t installed. YouTube videos and music need it to find their streams.",
     }
+    .into()
+}
+
+/// The line under the title while something is missing. mpv comes from the system's package manager
+/// (installing it needs root); Install downloads yt-dlp into the app's own folder.
+#[cfg(not(windows))]
+fn missing_text(mpv: bool, ytdlp: bool) -> String {
+    match (mpv, ytdlp) {
+        (false, false) => format!("Not installed. Videos play in mpv, a free player: install it with {}. Install downloads yt-dlp, which YouTube needs.", mpv_command()),
+        (false, true) => format!("mpv isn’t installed. YouTube and Twitch videos play in mpv, a free player: install it with {}.", mpv_command()),
+        _ => "yt-dlp isn’t installed. YouTube videos and music need it to find their streams.".into(),
+    }
+}
+
+/// How to install mpv here, for the messages: the package manager's command, by the first one on PATH.
+#[cfg(not(windows))]
+fn mpv_command() -> &'static str {
+    let on_path = |p: &str| std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join(p).is_file()));
+    [
+        ("apt", "sudo apt install mpv"),
+        ("dnf", "sudo dnf install mpv (from RPM Fusion)"),
+        ("pacman", "sudo pacman -S mpv"),
+        ("zypper", "sudo zypper install mpv"),
+        ("brew", "brew install mpv"),
+    ]
+    .into_iter()
+    .find(|(tool, _)| on_path(tool))
+    .map_or("your system’s package manager", |(_, command)| command)
+}
+
+/// Installs mpv with winget.
+#[cfg(windows)]
+fn install_mpv() -> Result<(), String> {
+    run_winget(MPV)
+}
+
+/// mpv needs root to install here, so the error says how to do it.
+#[cfg(not(windows))]
+fn install_mpv() -> Result<(), String> {
+    Err(format!("Install mpv with {}, then come back here: the app finds it by itself.", mpv_command()))
 }
 
 /// Looks for mpv and yt-dlp and shows the result. An install in progress, or its error, stays shown
@@ -56,7 +100,7 @@ fn check(ui: &MainWindow, store: &Store) -> bool {
         (mpv, ytdlp) => {
             if matches!(g.get_state(), FOUND | MISSING) {
                 g.set_state(MISSING);
-                g.set_message(missing_text(mpv.is_some(), ytdlp).into());
+                g.set_message(missing_text(mpv.is_some(), ytdlp).as_str().into());
             }
             false
         }
@@ -64,6 +108,7 @@ fn check(ui: &MainWindow, store: &Store) -> bool {
 }
 
 /// Runs winget for one package and waits for it: Ok, or the reason it failed.
+#[cfg(windows)]
 fn run_winget((id, name): (&str, &str)) -> Result<(), String> {
     let mut cmd = std::process::Command::new("winget");
     cmd.args([
@@ -76,7 +121,6 @@ fn run_winget((id, name): (&str, &str)) -> Result<(), String> {
         "--accept-source-agreements",
         "--disable-interactivity",
     ]);
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -96,18 +140,22 @@ fn run_winget((id, name): (&str, &str)) -> Result<(), String> {
 }
 
 /// yt-dlp's folder build from GitHub into the app's own folder: it starts seconds faster than winget's
-/// single-file build. winget's when the download fails.
+/// single-file build. winget's when the download fails (Windows); elsewhere the error says what to do.
 fn install_ytdlp() -> Result<(), String> {
     match daily_wisp_core::ytdlp::install_own() {
         Ok(_) => Ok(()),
+        #[cfg(windows)]
         Err(e) => {
             eprintln!("Couldn't download yt-dlp, trying winget: {e}");
             run_winget(YTDLP)
         }
+        #[cfg(not(windows))]
+        Err(e) => Err(format!("Couldn’t download yt-dlp ({e}). Install it with “pipx install yt-dlp”, then come back here.")),
     }
 }
 
 /// The last line of winget's output that says something (it redraws progress bars with `\r`).
+#[cfg(any(windows, test))]
 fn last_line(out: &[u8]) -> String {
     String::from_utf8_lossy(out)
         .split(['\r', '\n'])
@@ -138,17 +186,24 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Timer {
             if find_ytdlp().is_none() {
                 wanted.push(YTDLP);
             }
+            #[cfg(windows)]
             let message = match (wanted.contains(&MPV), wanted.contains(&YTDLP)) {
                 (true, true) => "Installing mpv with winget, then downloading yt-dlp… Windows may ask for permission.",
                 (true, false) => "Installing mpv with winget… Windows may ask for permission.",
                 _ => "Downloading yt-dlp…",
+            };
+            // Without winget, mpv can't be installed from here: yt-dlp goes first, then mpv's step says how.
+            #[cfg(not(windows))]
+            let message = {
+                wanted.reverse();
+                if wanted.contains(&YTDLP) { "Downloading yt-dlp…" } else { "mpv comes from your package manager…" }
             };
             g.set_state(INSTALLING);
             g.set_message(message.into());
             let weak = weak.clone();
             std::thread::spawn(move || {
                 // Stops at the first failure: its reason is the one to show.
-                let install = |tool: (&'static str, &'static str)| if tool == YTDLP { install_ytdlp() } else { run_winget(tool) };
+                let install = |tool: (&'static str, &'static str)| if tool == YTDLP { install_ytdlp() } else { install_mpv() };
                 let (ok, message) = match wanted.into_iter().try_for_each(install) {
                     Ok(()) => (true, String::new()),
                     Err(e) => (false, e),
@@ -186,7 +241,12 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Timer {
             let weak = weak.clone();
             // The dialog blocks its thread until closed; the choice is saved back on the UI thread.
             std::thread::spawn(move || {
-                let Some(path) = rfd::FileDialog::new().set_title("Find mpv.exe").add_filter("mpv", &["exe"]).pick_file() else {
+                // The program has no extension outside Windows, so no filter there.
+                #[cfg(windows)]
+                let dialog = rfd::FileDialog::new().set_title("Find mpv.exe").add_filter("mpv", &["exe"]);
+                #[cfg(not(windows))]
+                let dialog = rfd::FileDialog::new().set_title("Find mpv");
+                let Some(path) = dialog.pick_file() else {
                     return;
                 };
                 let path = path.to_string_lossy().into_owned();
