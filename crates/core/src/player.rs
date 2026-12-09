@@ -251,7 +251,9 @@ pub fn mpv_args(opts: &MpvOptions, url: Option<&str>, quality: Quality, ipc: &st
     }
     match opts.wid {
         Some(wid) => args.push(format!("--wid={wid}")),
-        None => args.push("--force-window=immediate".into()),
+        // mpv's own window (Linux and macOS, where the video is not embedded yet): a title bar to move and
+        // close it, over the skin's `border=no` (made for the embedded window), which the command line overrides.
+        None => args.extend(["--force-window=immediate".into(), "--border=yes".into()]),
     }
     if let Some(dir) = &opts.config_dir {
         args.push(format!("--config-dir={}", dir.display()));
@@ -765,6 +767,7 @@ mod tests {
         opts.wid = None;
         let a = mpv_args(&opts, None, Quality::Best, "pipe");
         assert!(a.contains(&"--force-window=immediate".to_string()));
+        assert!(a.contains(&"--border=yes".to_string()));
         // Idle: no file and no `--`.
         assert!(!a.contains(&"--".to_string()));
         // On disk, the back buffer is its own size; in memory, a quarter of the forward cache.

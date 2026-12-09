@@ -49,6 +49,8 @@ jobs:
         run: |
           mkdir -p dist/daily-wisp
           cp target/release/daily-wisp crates/app/linux/*.desktop crates/app/linux/daily-wisp.svg dist/daily-wisp/
+          # The player skin next to the binary, where skin_dir looks first.
+          cp -r crates/app/mpv dist/daily-wisp/mpv
           tar -C dist -czf dist/daily-wisp-linux-x86_64.tar.gz daily-wisp
 
       - name: Debian package (.deb)
@@ -67,6 +69,9 @@ jobs:
         run: |
           wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
           chmod +x linuxdeploy-x86_64.AppImage
+          # The player skin at usr/share/daily-wisp/mpv, ../share/daily-wisp/mpv from the binary in usr/bin.
+          mkdir -p AppDir/usr/share/daily-wisp
+          cp -r crates/app/mpv AppDir/usr/share/daily-wisp/mpv
           ./linuxdeploy-x86_64.AppImage --appdir AppDir \
             --executable target/release/daily-wisp \
             --desktop-file crates/app/linux/daily-wisp.desktop \

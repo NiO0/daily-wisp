@@ -1109,6 +1109,7 @@ dependencies = [
  "daily-wisp-tasks",
  "daily-wisp-workouts",
  "image",
+ "libc",
  "raw-window-handle",
  "rfd",
  "serde_json",

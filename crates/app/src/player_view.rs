@@ -238,6 +238,7 @@ fn cache_size() -> CacheSize {
 }
 
 /// Bytes free for this user on the drive holding `dir`.
+#[cfg(windows)]
 fn free_bytes(dir: &std::path::Path) -> Option<u64> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
@@ -248,12 +249,34 @@ fn free_bytes(dir: &std::path::Path) -> Option<u64> {
     (ok != 0).then_some(free)
 }
 
-/// The player skin (ModernZ controls, crates/app/mpv): the `mpv` folder next to the exe in a
-/// shipped copy, else the source tree's for builds run from target/. None plays with mpv's own controls.
+/// Bytes free for this user on the file system holding `dir` (or its parent, before mpv has made it).
+#[cfg(unix)]
+fn free_bytes(dir: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let probe = if dir.exists() { dir } else { dir.parent()? };
+    let path = std::ffi::CString::new(probe.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statvfs is plain old data, so all zeroes is a valid value to fill in.
+    let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `path` is NUL-terminated and outlives the call; `st` is a valid place to write the result.
+    let ok = unsafe { libc::statvfs(path.as_ptr(), &mut st) } == 0;
+    ok.then(|| u64::from(st.f_bavail) * u64::from(st.f_frsize))
+}
+
+#[cfg(not(any(windows, unix)))]
+fn free_bytes(_dir: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// The player skin (ModernZ controls, crates/app/mpv), the first of: the `mpv` folder next to the exe (a
+/// Windows copy, the Linux .tar.gz); `../share/daily-wisp/mpv` from the exe (Linux: the .deb's /usr/share,
+/// the AppImage's usr/share; next to /usr/bin it would clash with mpv itself); the source tree's, for
+/// builds run from target/. None plays with mpv's own controls.
 fn skin_dir() -> Option<PathBuf> {
-    let next_to_exe = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("mpv")));
+    let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from));
+    let next_to_exe = exe_dir.as_ref().map(|d| d.join("mpv"));
+    let shared = exe_dir.as_ref().map(|d| d.join("..").join("share").join("daily-wisp").join("mpv"));
     let source_tree = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mpv"));
-    [next_to_exe, source_tree].into_iter().flatten().find(|d| d.join("scripts").join("modernz.lua").is_file())
+    [next_to_exe, shared, source_tree].into_iter().flatten().find(|d| d.join("scripts").join("modernz.lua").is_file())
 }
 
 /// The skin's colors (ModernZ options) for the platform of `url`: the accent.youtube.onDark /
