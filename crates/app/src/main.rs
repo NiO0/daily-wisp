@@ -34,6 +34,11 @@
 //! `--onboarding` opens the first-run setup wizard (a new database opens it by itself).
 //! `--steps` opens the setup steps that the YouTube and Twitch prompts open while nothing is followed (testing).
 
+// Release builds open no console window next to the app (user's request, 9 Dec 2026); debug builds keep it for
+// the log. The log still reaches a redirected stderr (`Start-Process -RedirectStandardError`). Every program
+// the app starts (yt-dlp, mpv, winget) already runs with CREATE_NO_WINDOW, so none opens a console of its own.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod calendar;
 mod chime;
 mod day;

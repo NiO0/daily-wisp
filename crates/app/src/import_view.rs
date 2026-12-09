@@ -19,9 +19,10 @@ use crate::feed_view::{self, FeedView};
 use crate::{ImportRow, MainWindow, YtImport};
 
 const TAKEOUT_URL: &str = "https://takeout.google.com/";
-/// The app's own Firefox exporter (a separate project, not published yet). Empty: the link says "coming
-/// soon". It should save Takeout's CSV (`Channel Id,Channel Url,Channel Title`), which the importer reads.
-const FIREFOX_EXTENSION_URL: &str = "";
+/// The app's own Firefox exporter (a separate project, published on addons.mozilla.org 9 Dec 2026). Empty would
+/// make the link say "coming soon". It should save Takeout's CSV (`Channel Id,Channel Url,Channel Title`), which
+/// the importer reads.
+const FIREFOX_EXTENSION_URL: &str = "https://addons.mozilla.org/en-US/firefox/addon/subs-exporter-for-youtube/";
 /// A third-party Chrome extension that saves the subscriptions as CSV or JSON ("Youtube Subs & Playlist
 /// Saver"). Swap it if a better one turns up; the importer finds channel ids in any column or JSON key.
 const CHROME_EXTENSION_URL: &str =

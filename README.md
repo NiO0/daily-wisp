@@ -57,7 +57,7 @@ Its YouTube search uses [RustyPipe](https://crates.io/crates/rustypipe) (YouTube
 
 In both editions, typing in the search pill shows **local matches** at once: videos from earlier searches and your followed channels' YouTube videos (table `ytsearch_videos`, an FTS5 index with prefix indexes). Each keystroke takes a few milliseconds and sends nothing to YouTube; Enter searches YouTube, and the local matches stay until its results replace them. Every result card the app receives is added, nothing is fetched just to fill it, and it keeps the 100,000 most recently seen videos (about 36 MB).
 
-The release build is a single exe with the C runtime linked in. `.cargo/config.toml` sets `rust-lld` as the linker and raises `RUST_MIN_STACK`, which rustc needs to compile the Slint-generated code.
+The release build is a single exe with the C runtime linked in, and opens no console window (a debug build keeps it for the log; a release build still writes the log to a redirected stderr, e.g. `Start-Process daily-wisp.exe -RedirectStandardError log.txt`). `.cargo/config.toml` sets `rust-lld` as the linker and raises `RUST_MIN_STACK`, which rustc needs to compile the Slint-generated code.
 
 Useful flags for testing: `--demo`, `--onboarding`, `--page <name>`, `--week-middle-east`, `--export <zip>`. Set `MF_THEME=<id>` to force a theme.
 
