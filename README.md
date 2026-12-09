@@ -63,13 +63,13 @@ Useful flags for testing: `--demo`, `--onboarding`, `--page <name>`, `--week-mid
 
 ### Linux (test builds)
 
-GitHub Actions builds Linux packages (`.github/workflows/linux.yml`, Ubuntu 22.04) on every push to `linux-build`, by hand from the Actions tab, and for `v*` tags, whose release gets the packages attached. They run on distros with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+) and need **mpv** and a recent **yt-dlp**: distro packages of yt-dlp are often too old for YouTube, so install it with `pipx install yt-dlp` or yt-dlp's standalone `yt-dlp_linux` in `~/.local/bin`.
+GitHub Actions builds Linux packages (`.github/workflows/linux.yml`, Ubuntu 22.04) on every push to `linux-build`, by hand from the Actions tab, and for `v*` tags, whose release gets the packages attached. They run on distros with glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+) and need **mpv** from the package manager (the setup check shows the command). yt-dlp is downloaded and kept up to date by the app, as on Windows (yt-dlp's `yt-dlp_linux.zip` folder build in `~/.local/share/DailyWisp/yt-dlp`); a yt-dlp on PATH is used until then.
 
 - **AppImage** (portable, one file): `chmod +x Daily-Wisp-x86_64.AppImage` and run it. Renamed to end in `-media.AppImage` (or with `--media`) it starts the media edition. Some distros need FUSE 2 for AppImages (Ubuntu: `sudo apt install libfuse2t64`, or `libfuse2` on 22.04); without it, run it with `--appimage-extract-and-run`.
 - **.deb** (installs): `sudo apt install ./daily-wisp_0.1.0-1_amd64.deb` installs mpv too, and adds "Daily Wisp" and "Daily Wisp Media" to the app menu. The player skin goes to `/usr/share/daily-wisp/mpv`.
 - **.tar.gz** (portable folder): unpack anywhere and run `./daily-wisp`; the `mpv` folder next to it is the player skin.
 
-Data lives in `~/.local/share/DailyWisp`. Not on Linux yet: video inside the app window (mpv opens its own window), the app's own yt-dlp download and the Install buttons (winget), media keys, timer sounds, the Twitch login in a keyring (it is kept in the app's database), the country guess for holidays. The icon in `crates/app/linux` is a placeholder.
+Data lives in `~/.local/share/DailyWisp`. On Linux the Twitch login goes to the desktop's keyring (Secret Service: GNOME Keyring, KWallet; the app's database where there is none), what plays shows in the desktop's media controls and answers the media keys (MPRIS), timer chimes play through `pw-play`, `paplay` or `aplay`, and the holiday country comes from the locale. Not on Linux yet: video inside the app window (mpv opens its own window). The icon in `crates/app/linux` is a placeholder.
 
 ### Twitch
 
