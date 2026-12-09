@@ -304,8 +304,10 @@ pub fn resolve(
         None => {
             // A `Prefetcher` may already be looking this video up: its answer is taken if it comes first, and
             // this yt-dlp stopped (a click on a card that was still resolving waited for a second lookup).
-            match crate::ytdlp::video_json(url, &|| cancelled() || cached().is_some()) {
-                Ok(json) => keep(&serde_json::from_str(&json).map_err(|e| e.to_string())?),
+            let looked_up = crate::ytdlp::video_json(url, &|| cancelled() || cached().is_some())
+                .and_then(|json| serde_json::from_str::<Value>(&json).map_err(|e| e.to_string()));
+            match looked_up {
+                Ok(info) => keep(&info),
                 Err(e) => match cached() {
                     Some(info) if !cancelled() => info,
                     _ => return Err(e),
