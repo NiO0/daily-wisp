@@ -433,12 +433,16 @@ fn spawn_until(program: &str, args: &[&str], cancelled: &dyn Fn() -> bool) -> Re
         std::io::ErrorKind::NotFound => format!("{program} isn't installed or isn't on PATH."),
         _ => format!("couldn't start {program}: {e}"),
     })?;
+    let job = Job::of(&child);
     // Each pipe on its own thread, so a full pipe never stalls the program (-J prints about 1 MB).
     let out = read_all(child.stdout.take());
     let err = read_all(child.stderr.take());
     let status = loop {
         if cancelled() {
             // The readers end by themselves once the pipes close.
+            if let Some(job) = &job {
+                job.kill();
+            }
             let _ = child.kill();
             let _ = child.wait();
             return Err(format!("{program} was cancelled"));
@@ -454,6 +458,56 @@ fn spawn_until(program: &str, args: &[&str], cancelled: &dyn Fn() -> bool) -> Re
         return Err(format!("{program} failed: {}", last_line(&err)));
     }
     Ok(String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned())
+}
+
+/// A started program and every process it starts, for `kill`. winget's single-file yt-dlp.exe runs yt-dlp
+/// in a child process, which kept running after `Child::kill` stopped the program [checked 8 Dec 2026].
+/// On Windows this is a job object; elsewhere there is none and `Child::kill` stops the program alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Job(#[cfg(windows)] windows_sys::Win32::Foundation::HANDLE);
+
+impl Job {
+    /// None when the job could not be set up: cancelling then stops only the program itself.
+    #[cfg(windows)]
+    fn of(child: &std::process::Child) -> Option<Job> {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{AssignProcessToJobObject, CreateJobObjectW};
+        // SAFETY: creates a new, unnamed job, closed by `drop`; the child's handle stays open while `child` is
+        // borrowed. The single-file build starts its child only after unpacking (~3 s), long after this.
+        unsafe {
+            let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+            if job.is_null() {
+                return None;
+            }
+            let job = Job(job);
+            (AssignProcessToJobObject(job.0, child.as_raw_handle() as _) != 0).then_some(job)
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn of(_child: &std::process::Child) -> Option<Job> {
+        None
+    }
+
+    /// Kills the program and everything it started. Only on a cancel: a finished program may leave a
+    /// process running on purpose (yt-dlp's self-update leaves one that deletes the old exe).
+    fn kill(&self) {
+        // SAFETY: the handle is open until `drop`.
+        #[cfg(windows)]
+        unsafe {
+            windows_sys::Win32::System::JobObjects::TerminateJobObject(self.0, 1);
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Job {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateJobObjectW and is closed only here.
+        unsafe {
+            windows_sys::Win32::Foundation::CloseHandle(self.0);
+        }
+    }
 }
 
 /// yt-dlp's executable name.
@@ -704,6 +758,21 @@ mod tests {
         // Not cancelled: the output comes back as before.
         let (program, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "echo hi"]) } else { ("echo", &["hi"]) };
         assert_eq!(spawn(program, args).map(|s| s.trim().to_string()), Ok("hi".into()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cancelling_stops_what_the_program_started() {
+        // cmd runs ping as its child, which shares the stdout pipe: the pipe closes only once ping is gone too.
+        let mut child = command("cmd", &["/C", "ping -n 30 127.0.0.1"]).spawn().unwrap();
+        let job = Job::of(&child).expect("a job");
+        let out = read_all(child.stdout.take());
+        std::thread::sleep(Duration::from_millis(500));
+        let start = std::time::Instant::now();
+        job.kill();
+        let _ = child.wait();
+        let _ = out.join();
+        assert!(start.elapsed() < Duration::from_secs(5), "ping outlived the kill");
     }
 
     #[test]

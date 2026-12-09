@@ -209,6 +209,8 @@ impl ImportView {
         }
         match import::parse_text(text) {
             Ok(file) => self.show_result(Ok((file.source.clone(), file))),
+            // The same banner as a file of handles.
+            Err(e @ ImportError::NoChannels { handles: 1.. }) => self.show_result(Err(e)),
             Err(_) => self.show_error(
                 "No channels in what you pasted.",
                 "The copied text has no channel links. Lists that only have @handles can’t be read yet; save a CSV instead.",
@@ -252,7 +254,17 @@ impl ImportView {
                 ),
                 2,
             ),
-            Err(ImportError::NoChannels) => (
+            // An extension export that names channels by @handle only (YouTube's channel list links them
+            // that way): say so, rather than that the file is empty. The banner is one line high: keep it short.
+            Err(ImportError::NoChannels { handles: handles @ 1.. }) => (
+                "This list has @handles but no channel IDs.".to_string(),
+                format!(
+                    "It names {handles} channel{} by @handle, which the app can’t read yet. Use Google Takeout, or an export with channel IDs.",
+                    if handles == 1 { "" } else { "s" }
+                ),
+                5,
+            ),
+            Err(ImportError::NoChannels { .. }) => (
                 "No channels in that file.".to_string(),
                 "Pick the Takeout ZIP, or a CSV, OPML or JSON export of your subscriptions. Lists that only have @handles can’t be read yet.".to_string(),
                 5,

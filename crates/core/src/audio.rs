@@ -54,7 +54,7 @@ pub fn audio_args(ipc: &str, volume: u32) -> Vec<String> {
         "--video=no".into(),
         "--audio-display=no".into(),
         "--ytdl-format=bestaudio/best".into(),
-        "--script-opts=ytdl_hook-try_ytdl_first=yes".into(),
+        player::ytdl_hook_arg(&[player::GOOGLEVIDEO]),
         // Songs are small; a radio stream only needs a little read-ahead.
         "--demuxer-max-bytes=32MiB".into(),
         "--demuxer-max-back-bytes=16MiB".into(),
