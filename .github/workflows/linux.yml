@@ -1,0 +1,89 @@
+# Linux build: tests, then a portable AppImage, a .deb and a plain .tar.gz of the release binary.
+# Runs on pushes to linux-build, by hand (Actions tab, "Run workflow"), and for v* tags, whose packages are
+# attached to the GitHub release of that tag.
+name: Linux build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [linux-build]
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    # The oldest Ubuntu runner: a binary linked against its glibc (2.35) also runs on newer distros, not older.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype6-dev libxkbcommon-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libwayland-dev libgl1-mesa-dev libegl1-mesa-dev libdbus-1-dev \
+            desktop-file-utils file
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Release build
+        run: cargo build --release -p daily-wisp
+
+      - name: What the binary links
+        run: |
+          file target/release/daily-wisp
+          ldd target/release/daily-wisp
+          desktop-file-validate crates/app/linux/*.desktop
+
+      - name: Portable archive (.tar.gz)
+        run: |
+          mkdir -p dist/daily-wisp
+          cp target/release/daily-wisp crates/app/linux/*.desktop crates/app/linux/daily-wisp.svg dist/daily-wisp/
+          tar -C dist -czf dist/daily-wisp-linux-x86_64.tar.gz daily-wisp
+
+      - name: Debian package (.deb)
+        run: |
+          cargo install cargo-deb --locked
+          cargo deb -p daily-wisp --no-build --output dist/
+          dpkg-deb --info dist/*.deb
+
+      - name: AppImage
+        env:
+          # The runner has no FUSE: linuxdeploy unpacks itself instead of mounting.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+          # The file name (the appimage plugin reads LDAI_OUTPUT; older versions OUTPUT).
+          LDAI_OUTPUT: dist/Daily-Wisp-x86_64.AppImage
+          OUTPUT: dist/Daily-Wisp-x86_64.AppImage
+        run: |
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir \
+            --executable target/release/daily-wisp \
+            --desktop-file crates/app/linux/daily-wisp.desktop \
+            --icon-file crates/app/linux/daily-wisp.svg \
+            --output appimage
+          ls -la dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: daily-wisp-linux-x86_64
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.AppImage
+
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*.AppImage --clobber || gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*.AppImage --generate-notes

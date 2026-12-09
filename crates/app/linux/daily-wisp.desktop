@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Daily Wisp
+GenericName=Feeds and daily planner
+Comment=YouTube, Twitch and music feeds with a daily planner
+Exec=daily-wisp
+Icon=daily-wisp
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=YouTube;Twitch;feed;planner;music;

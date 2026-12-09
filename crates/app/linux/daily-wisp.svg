@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <!-- Placeholder app icon (9 Dec 2026): a wisp of flame on the app's orange. Replace with the real logo. -->
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="#C8641E"/>
+  <path d="M128 52c10 30 46 52 46 96a46 46 0 0 1-92 0c0-22 12-36 24-46-2 16 6 28 16 30-6-28 2-56 6-80z" fill="#FFF7EE"/>
+  <circle cx="128" cy="160" r="16" fill="#C8641E"/>
+</svg>

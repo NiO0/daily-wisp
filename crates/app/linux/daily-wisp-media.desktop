@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Daily Wisp Media
+GenericName=Video and music feeds
+Comment=YouTube, Twitch and music only
+Exec=daily-wisp --media
+Icon=daily-wisp
+Terminal=false
+Categories=AudioVideo;Video;
+Keywords=YouTube;Twitch;feed;music;

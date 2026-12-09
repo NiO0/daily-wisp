@@ -264,13 +264,13 @@ fn update_ytdlp(store: &Store) {
 }
 
 /// The media edition: YouTube, Twitch and Music only, with RustyPipe search. `--media`, or an exe whose
-/// name ends in `-media` (a copy named daily-wisp-media.exe).
+/// name ends in `-media` (a copy named daily-wisp-media.exe, or an AppImage named Daily-Wisp-media.AppImage:
+/// an AppImage runs the binary inside it, so its own file name comes from `APPIMAGE`).
 fn media_edition() -> bool {
+    let named_media = |p: PathBuf| p.file_stem().is_some_and(|s| s.to_string_lossy().to_lowercase().ends_with("-media"));
     std::env::args().any(|a| a == "--media")
-        || std::env::current_exe()
-            .ok()
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
-            .is_some_and(|s| s.ends_with("-media"))
+        || std::env::current_exe().ok().is_some_and(named_media)
+        || std::env::var_os("APPIMAGE").map(PathBuf::from).is_some_and(named_media)
 }
 
 /// `--search-backend ytdlp|rustypipe` picks the YouTube search path; otherwise the media edition uses RustyPipe.

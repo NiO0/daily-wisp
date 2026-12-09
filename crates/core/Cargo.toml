@@ -10,7 +10,9 @@ quick-xml = "0.37.1"
 time = { version = "0.3.36", features = ["parsing"] }
 thiserror = "2.0.3"
 ureq = { version = "3.5.2", optional = true }
-rustypipe = { version = "0.11.4", optional = true }
+# native-tls-vendored: on Linux, OpenSSL is built into the binary instead of linking the system's, so one build
+# runs on distros with different OpenSSL versions. Windows uses SChannel either way (no change there).
+rustypipe = { version = "0.11.4", optional = true, features = ["native-tls-vendored"] }
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 serde_json = "1.0.151"
 # Takeout ZIPs: read-only deflate (flate2's default pure-Rust backend), no zopfli compressor.
