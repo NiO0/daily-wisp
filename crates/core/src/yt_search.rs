@@ -89,26 +89,75 @@ impl Filters {
         format!("u{}l{}s{}", self.uploaded as u8, self.length as u8, self.sort as u8)
     }
 
-    fn to_rustypipe(self) -> SearchFilter {
-        let date = match self.uploaded {
+    fn date(self) -> Option<UploadDate> {
+        match self.uploaded {
             Uploaded::Any => None,
             Uploaded::Today => Some(UploadDate::Day),
             Uploaded::Week => Some(UploadDate::Week),
             Uploaded::Month => Some(UploadDate::Month),
             Uploaded::Year => Some(UploadDate::Year),
-        };
-        let length = match self.length {
+        }
+    }
+
+    fn rp_length(self) -> Option<RpLength> {
+        match self.length {
             Length::Any => None,
             Length::Short => Some(RpLength::Short),
             Length::Medium => Some(RpLength::Medium),
             Length::Long => Some(RpLength::Long),
-        };
-        let sort = match self.sort {
+        }
+    }
+
+    fn order(self) -> Option<Order> {
+        match self.sort {
             Sort::Relevance => None,
             Sort::Popular => Some(Order::Views),
-        };
-        SearchFilter::new().item_type(ItemType::Video).date_opt(date).length_opt(length).sort_opt(sort)
+        }
     }
+
+    fn to_rustypipe(self) -> SearchFilter {
+        SearchFilter::new().item_type(ItemType::Video).date_opt(self.date()).length_opt(self.rp_length()).sort_opt(self.order())
+    }
+
+    /// YouTube's `sp` parameter for these filters, for yt-dlp's search URL (the yt-dlp fallback). None for the
+    /// default filters, which yt-dlp's `ytsearch` already sends.
+    pub fn sp(self) -> Option<String> {
+        (self != Filters::default()).then(|| self.params())
+    }
+
+    /// The protobuf RustyPipe's `SearchFilter::encode` sends, in base64: field 1 the sort; 2 the filters (1 upload
+    /// date, 2 type, always video, 3 length); 30 = 1, as RustyPipe and yt-dlp send it. One-byte values only.
+    fn params(self) -> String {
+        let mut filters = Vec::new();
+        if let Some(d) = self.date() {
+            filters.extend([0x08, d as u8]);
+        }
+        filters.extend([0x10, ItemType::Video as u8]);
+        if let Some(l) = self.rp_length() {
+            filters.extend([0x18, l as u8]);
+        }
+        let mut pb = Vec::new();
+        if let Some(o) = self.order() {
+            pb.extend([0x08, o as u8]);
+        }
+        pb.extend([0x12, filters.len() as u8]);
+        pb.extend(filters);
+        pb.extend([0xf0, 0x01, 0x01]);
+        base64(&pb)
+    }
+}
+
+/// Standard base64 with padding.
+fn base64(bytes: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ABC[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// One page of results and where the next one starts.
@@ -230,6 +279,18 @@ mod tests {
         // Popular keeps the view-count sort's key; the dropped date sort's key ("s1") is never made again.
         assert_eq!(Filters::from_indices(0, 0, 1).key(), "u0l0s2");
         assert_eq!(Filters::from_indices(0, 0, 2).sort, Sort::Relevance);
+    }
+
+    #[test]
+    fn sp_matches_youtubes_filter_parameter() {
+        // Videos only: yt-dlp's `ytsearch` parameter and RustyPipe's own test value.
+        assert_eq!(Filters::default().params(), "EgIQAfABAQ==");
+        assert_eq!(Filters::default().sp(), None);
+        // Popular, this week, over 20 min (sort 3; date 3, type 1, length 2).
+        assert_eq!(Filters::from_indices(2, 3, 1).sp().as_deref(), Some("CAMSBggDEAEYAvABAQ=="));
+        assert_eq!(Filters::from_indices(1, 0, 0).sp().as_deref(), Some("EgQIAhAB8AEB"));
+        assert_eq!(Filters::from_indices(0, 2, 0).sp().as_deref(), Some("EgQQARgD8AEB"));
+        assert_eq!(Filters::from_indices(0, 0, 1).sp().as_deref(), Some("CAMSAhAB8AEB"));
     }
 
     /// Live network test: `cargo test -p daily-wisp-core --features rustypipe -- --ignored live_search`.

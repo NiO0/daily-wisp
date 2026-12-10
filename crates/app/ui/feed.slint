@@ -107,7 +107,7 @@ export global YtFeed {
     callback polled(int, int);
     callback avatars-ready();
     callback search-finished(int);
-    // Search filters (media edition, RustyPipe search): shown while true. Each chip cycles its options;
+    // Search filters (RustyPipe search, the default): shown while true. Each chip cycles its options;
     // the label is the current option and `-on` marks a non-default one.
     in property <bool> search-filters;
     in property <string> filter-date: "Any date";

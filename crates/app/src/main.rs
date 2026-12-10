@@ -263,8 +263,8 @@ fn update_ytdlp(store: &Store) {
     });
 }
 
-/// The media edition: YouTube, Twitch and Music only, with RustyPipe search. `--media`, or an exe whose
-/// name ends in `-media` (a copy named daily-wisp-media.exe).
+/// The media edition: YouTube, Twitch and Music only. `--media`, or an exe whose name ends in `-media` (a copy
+/// named daily-wisp-media.exe).
 fn media_edition() -> bool {
     std::env::args().any(|a| a == "--media")
         || std::env::current_exe()
@@ -273,13 +273,11 @@ fn media_edition() -> bool {
             .is_some_and(|s| s.ends_with("-media"))
 }
 
-/// `--search-backend ytdlp|rustypipe` picks the YouTube search path; otherwise the media edition uses RustyPipe.
-fn search_backend(media: bool) -> feed_view::SearchBackend {
+/// YouTube search goes through RustyPipe, with yt-dlp as the backup; `--search-backend ytdlp` uses only yt-dlp.
+fn search_backend() -> feed_view::SearchBackend {
     match std::env::args().skip_while(|a| a != "--search-backend").nth(1).as_deref() {
         Some("ytdlp") => feed_view::SearchBackend::YtDlp,
-        Some("rustypipe") => feed_view::SearchBackend::RustyPipe,
-        _ if media => feed_view::SearchBackend::RustyPipe,
-        _ => feed_view::SearchBackend::YtDlp,
+        _ => feed_view::SearchBackend::RustyPipe,
     }
 }
 
@@ -508,7 +506,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let player = player_view::install(&ui, store.clone());
     let twitch = loaded[1].then(|| twitch_view::install(&ui, store.clone(), db_path.clone(), player.clone()));
-    let backend = search_backend(media);
+    let backend = search_backend();
     if backend == feed_view::SearchBackend::RustyPipe {
         yt_search::set_storage_dir(data_dir());
     }

@@ -8,10 +8,11 @@
 //! Odysee, PeerTube and Vimeo channels (core `rss`, [`Platform::Rss`]) share the page: same timeline, same
 //! channel list, same "Add channel" field. Their ids are feed URLs, so an id says its platform ([`platform_of`]).
 //!
-//! The search pill searches YouTube itself, through yt-dlp (also on a background thread) or, in the media
-//! edition, through RustyPipe (core `yt_search`, on its Tokio runtime). Its results replace the feed in the
-//! grid until the query is cleared. RustyPipe searches come in pages (the first fills the grid, more load on
-//! scroll) and the first page is cached in SQLite (core `search_cache`, stale-while-revalidate).
+//! The search pill searches YouTube itself through RustyPipe (core `yt_search`, on its Tokio runtime). When
+//! RustyPipe's first page fails, yt-dlp searches instead (on a background thread); `--search-backend ytdlp`
+//! uses only yt-dlp. The results replace the feed in the grid until the query is cleared. RustyPipe searches
+//! come in pages (the first fills the grid, more load on scroll) and the first page is cached in SQLite (core
+//! `search_cache`, stale-while-revalidate). yt-dlp's are one page, with the same filters, not cached.
 //!
 //! While you type, the grid shows local matches: videos from earlier searches and the followed channels'
 //! YouTube videos (core `search_cache::search_saved`, a few ms). Typing sends nothing to YouTube; Enter does,
@@ -65,8 +66,15 @@ const HOME_COUNT: u32 = 6;
 /// The platforms on this page, in one timeline.
 const PLATFORMS: [Platform; 2] = [Platform::YouTube, Platform::Rss];
 
-/// A page of results for search `generation`; `first` is page 1 (the one cached).
-type SearchMsg = (i32, bool, Result<Page, String>);
+/// A page of results for search `generation`.
+struct SearchMsg {
+    generation: i32,
+    /// Page 1, the one cached.
+    first: bool,
+    /// Who answered: yt-dlp also when it stood in for RustyPipe.
+    by: SearchBackend,
+    result: Result<Page, String>,
+}
 /// What was pasted, and the channel (platform, id, name) behind it.
 type AddOutcome = (String, Result<(Platform, String, String), String>);
 
@@ -85,9 +93,10 @@ fn all_channels(store: &Store) -> Vec<daily_wisp_core::ChannelSummary> {
 /// Where YouTube searches go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchBackend {
-    /// A yt-dlp process per search, 24 results, no paging (the full app).
+    /// A yt-dlp process per search, 24 results, no paging: `--search-backend ytdlp`, and RustyPipe's backup.
     YtDlp,
-    /// RustyPipe on a shared client: pages, filters and the SQLite cache (the media edition).
+    /// RustyPipe on a shared client: pages and the SQLite cache. The default; yt-dlp answers when its first
+    /// page fails.
     RustyPipe,
 }
 
@@ -105,6 +114,8 @@ struct Search {
     revalidating: bool,
     /// Served from the cache.
     cached: bool,
+    /// yt-dlp answered because RustyPipe's first page failed.
+    fallback: bool,
     /// Where the next page starts (RustyPipe only).
     next: Option<Cursor>,
     key: String,
@@ -126,6 +137,7 @@ impl Search {
             loading: false,
             revalidating: false,
             cached: false,
+            fallback: false,
             next: None,
             key,
             started: Instant::now(),
@@ -727,8 +739,8 @@ impl FeedView {
         search.loading = true;
         let (generation, query, inbox, ui) =
             (self.search_gen, search.query.clone(), self.search_inbox.clone(), self.ui.clone());
-        let deliver = move |result: Result<Page, String>| {
-            inbox.lock().unwrap_or_else(|e| e.into_inner()).push((generation, first, result));
+        let deliver = move |by: SearchBackend, result: Result<Page, String>| {
+            inbox.lock().unwrap_or_else(|e| e.into_inner()).push(SearchMsg { generation, first, by, result });
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(ui) = ui.upgrade() {
                     ui.global::<YtFeed>().invoke_search_finished(generation);
@@ -736,21 +748,28 @@ impl FeedView {
             });
         };
         match backend {
-            SearchBackend::RustyPipe => yt_search::spawn_page(query, filters, cursor, deliver),
+            // A failed first page goes to yt-dlp, which keeps up with YouTube's changes by updating itself. A
+            // later page can't: yt-dlp can't continue RustyPipe's cursor, so scrolling asks RustyPipe again.
+            SearchBackend::RustyPipe => yt_search::spawn_page(query.clone(), filters, cursor, move |result| match result {
+                Err(e) if first => {
+                    eprintln!("yt search “{query}” (RustyPipe): {e}; asking yt-dlp");
+                    // Off the runtime's one worker: yt-dlp takes seconds.
+                    std::thread::spawn(move || {
+                        let result = ytdlp_page(&query, filters).map_err(|e2| format!("{e}; yt-dlp: {e2}"));
+                        deliver(SearchBackend::YtDlp, result);
+                    });
+                }
+                result => deliver(SearchBackend::RustyPipe, result),
+            }),
             SearchBackend::YtDlp => {
-                std::thread::spawn(move || {
-                    let start = Instant::now();
-                    let result =
-                        ytdlp::search(&query, SEARCH_COUNT).map(|results| Page { results, next: None, took: start.elapsed() });
-                    deliver(result);
-                });
+                std::thread::spawn(move || deliver(SearchBackend::YtDlp, ytdlp_page(&query, filters)));
             }
         }
     }
 
     fn finish_search(&mut self, generation: i32) {
         let msgs: Vec<SearchMsg> = std::mem::take(&mut *self.search_inbox.lock().unwrap_or_else(|e| e.into_inner()));
-        for (g, first, result) in msgs {
+        for SearchMsg { generation: g, first, by, result } in msgs {
             // Stale (a newer search started) or the user went back to the feed meanwhile. Its cards are still
             // kept for searching as you type.
             if g != generation || g != self.search_gen {
@@ -759,11 +778,11 @@ impl FeedView {
                 }
                 continue;
             }
-            self.take_page(first, result);
+            self.take_page(first, by, result);
         }
     }
 
-    fn take_page(&mut self, first: bool, result: Result<Page, String>) {
+    fn take_page(&mut self, first: bool, by: SearchBackend, result: Result<Page, String>) {
         let backend = self.backend;
         let columns = self.columns;
         let Some(search) = &mut self.search else { return };
@@ -772,7 +791,7 @@ impl FeedView {
         let page = match result {
             Ok(page) => page,
             Err(e) => {
-                eprintln!("yt search “{}” ({backend:?}): failed after {} ms: {e}", search.query, search.started.elapsed().as_millis());
+                eprintln!("yt search “{}” ({by:?}): failed after {} ms: {e}", search.query, search.started.elapsed().as_millis());
                 // Cached or earlier pages stay on screen; the error only shows when there is nothing, or as a
                 // note next to local matches.
                 if search.results.is_empty() || search.local {
@@ -784,7 +803,7 @@ impl FeedView {
         };
         let total_ms = search.started.elapsed().as_millis();
         eprintln!(
-            "yt search “{}” ({backend:?}): {} page, {} results, network {} ms, since Enter {} ms",
+            "yt search “{}” ({by:?}): {} page, {} results, network {} ms, since Enter {} ms",
             search.query,
             if first { "first" } else { "next" },
             page.results.len(),
@@ -796,13 +815,15 @@ impl FeedView {
         let mut regroup = false;
         let mut append_from = None;
         if first {
-            if backend == SearchBackend::RustyPipe {
+            // yt-dlp's page has no cursor to cache, and the next search should ask RustyPipe again.
+            if by == SearchBackend::RustyPipe {
                 let _ = search_cache::put(&self.store, &search.key, unix_now(), &page.results, page.next.as_ref());
             }
             // Revalidated with the same results: leave the grid alone (no flash, no new preloads).
             let same = was_revalidating && search.results == page.results;
             search.next = page.next;
             search.cached = false;
+            search.fallback = by != backend;
             search.local = false;
             search.error = None;
             if was_revalidating {
@@ -828,7 +849,7 @@ impl FeedView {
             append_from = Some(search.results.len() / columns);
             search.results.extend(page.results.into_iter().filter(|r| !seen.contains(&r.video_id)));
             // Pages that fill the first screen are cached with page 1, so a repeat search fills it too.
-            if filling && backend == SearchBackend::RustyPipe {
+            if filling && by == SearchBackend::RustyPipe {
                 let _ = search_cache::put(&self.store, &search.key, unix_now(), &search.results, search.next.as_ref());
             }
         }
@@ -1127,7 +1148,7 @@ impl FeedView {
                     .to_string(),
             ),
             Some(s) => {
-                // The timing note is there to compare the two search paths (media edition experiment).
+                // The timing note shows how long the search took (and compares RustyPipe with yt-dlp).
                 let secs = |ms: u128| ms as f64 / 1000.0;
                 let how = match (s.cached, s.revalidating, s.updated_ms, s.first_ms) {
                     (true, true, _, _) => " · from cache, updating…".to_string(),
@@ -1136,8 +1157,9 @@ impl FeedView {
                     (false, _, None, Some(ms)) => format!(" · {:.1} s", secs(ms)),
                     _ => String::new(),
                 };
+                let via = if s.fallback { " · via yt-dlp" } else { "" };
                 let more = if s.loading { " · loading more…" } else { "" };
-                (format!("{} videos on YouTube for “{}”{how}{more}", s.results.len(), s.query), String::new(), String::new())
+                (format!("{} videos on YouTube for “{}”{how}{via}{more}", s.results.len(), s.query), String::new(), String::new())
             }
             None if !self.items.is_empty() => (String::new(), String::new(), String::new()),
             None if channels.is_empty() => (
@@ -1176,6 +1198,13 @@ impl FeedView {
         g.set_empty_title(title.into());
         g.set_empty_body(body.into());
     }
+}
+
+/// One page of yt-dlp results with the search filters; there is no next page.
+fn ytdlp_page(query: &str, filters: Filters) -> Result<Page, String> {
+    let start = Instant::now();
+    let results = ytdlp::search(query, SEARCH_COUNT, filters.sp().as_deref())?;
+    Ok(Page { results, next: None, took: start.elapsed() })
 }
 
 /// "YouTube", or the site of an RSS channel.

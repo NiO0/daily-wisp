@@ -34,18 +34,29 @@ impl SearchResult {
     }
 }
 
-/// Arguments for a search returning up to `count` videos. The query is one argument (no shell).
-pub fn search_args(query: &str, count: u32) -> Vec<String> {
+/// Arguments for a search returning up to `count` videos. The query is one argument (no shell). `sp` is YouTube's
+/// filter parameter (`yt_search::Filters::sp`): with it yt-dlp reads a search URL, without it `ytsearch`.
+pub fn search_args(query: &str, count: u32, sp: Option<&str>) -> Vec<String> {
     let fields = ["id", "title", "channel", "channel_id", "duration", "view_count", "live_status"];
     let template = fields.map(|f| format!("%({f})s")).join(&SEP.to_string());
-    vec![
-        "--flat-playlist".into(),
-        "--no-warnings".into(),
-        "--ignore-config".into(),
-        "--print".into(),
-        template,
-        format!("ytsearch{count}:{query}"),
-    ]
+    let mut args: Vec<String> =
+        vec!["--flat-playlist".into(), "--no-warnings".into(), "--ignore-config".into(), "--print".into(), template];
+    match sp {
+        None => args.push(format!("ytsearch{count}:{query}")),
+        Some(sp) => args.extend([
+            "-I".into(),
+            format!("1:{count}"),
+            format!("https://www.youtube.com/results?search_query={}&sp={}", url_encode(query), url_encode(sp)),
+        ]),
+    }
+    args
+}
+
+/// Percent-encodes all but letters, digits and `-._~`, for a value in a URL's query string.
+fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }
 
 /// One result per line; yt-dlp prints `NA` for missing fields. Lines without a video id are skipped.
@@ -72,9 +83,9 @@ pub fn parse_search(stdout: &str) -> Vec<SearchResult> {
         .collect()
 }
 
-/// Runs the search. Blocking (a few seconds); call it off the UI thread.
-pub fn search(query: &str, count: u32) -> Result<Vec<SearchResult>, String> {
-    Ok(parse_search(&run(&search_args(query, count))?))
+/// Runs the search, with YouTube's filter parameter `sp` if any. Blocking (a few seconds); call it off the UI thread.
+pub fn search(query: &str, count: u32, sp: Option<&str>) -> Result<Vec<SearchResult>, String> {
+    Ok(parse_search(&run(&search_args(query, count, sp))?))
 }
 
 /// Arguments for a channel's latest uploads (the Videos tab: no Shorts, no streams). The fallback when the
@@ -864,8 +875,11 @@ mod tests {
 
     #[test]
     fn query_stays_one_argument() {
-        let args = search_args("-rm rf; \"x\"", 24);
+        let args = search_args("-rm rf; \"x\"", 24, None);
         assert_eq!(args.last().unwrap(), "ytsearch24:-rm rf; \"x\"");
+        // With filters the query goes into a URL, encoded, so it can't end it or add parameters.
+        let args = search_args("-rm rf; \"x\"&sp=y é", 24, Some("CAMSAhAB8AEB"));
+        assert_eq!(args[args.len() - 3..], ["-I", "1:24", "https://www.youtube.com/results?search_query=-rm%20rf%3B%20%22x%22%26sp%3Dy%20%C3%A9&sp=CAMSAhAB8AEB"]);
     }
 
     #[test]
@@ -878,6 +892,20 @@ mod tests {
         assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/.."), None);
         assert_eq!(release_from_url("https://github.com/yt-dlp/yt-dlp/releases/tag/"), None);
         assert!(valid_release("2026.12.06") && valid_release("2026.12.06.232141") && !valid_release("a\\b") && !valid_release("a b"));
+    }
+
+    /// Live network test (RustyPipe's backup with filters):
+    /// `cargo test -p daily-wisp-core -- --ignored live_filtered_search --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_filtered_search() {
+        // Popular, this week, over 20 min (`yt_search::Filters::from_indices(2, 3, 1).sp()`).
+        let found = search("rust programming", 6, Some("CAMSBggDEAEYAvABAQ==")).unwrap();
+        for r in &found {
+            eprintln!("{} · {} · {:?} s · {:?} views", r.title, r.channel, r.duration_secs, r.views);
+        }
+        assert!(!found.is_empty() && found.len() <= 6);
+        assert!(found.iter().all(|r| r.duration_secs.is_none_or(|d| d > 20 * 60)), "the length filter applies");
     }
 
     /// Live network test, downloads ~23 MB:
