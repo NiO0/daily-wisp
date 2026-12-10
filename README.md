@@ -7,7 +7,7 @@ A lightweight native desktop app that combines a creator feed (YouTube and Twitc
 ## Features
 
 **Feeds**
-- YouTube: a chronological feed of the channels you follow, from RSS. You can import them from Takeout, a browser extension export, or a pasted list, or add a channel by link or @handle. Search runs through yt-dlp.
+- YouTube: a chronological feed of the channels you follow, from RSS. You can import them from Takeout, a browser extension export, or a pasted list, or add a channel by link or @handle. Search runs through RustyPipe, with yt-dlp as the backup.
 - Twitch: log in to sync your follows, see live status, and find channels.
 - A built-in player (mpv with the [ModernZ](https://github.com/Samillion/ModernZ) controls) that has a quality selector, YouTube chapters, a mini player and a disk cache that adapts to free space.
 - Music: YouTube Music and internet radio ([radio-browser](https://www.radio-browser.info)), played inside the app.
@@ -48,12 +48,15 @@ cargo run -p daily-wisp -- --media
 
 Or copy the exe as `daily-wisp-media.exe`: any exe whose name ends in `-media` starts as the media edition.
 
-Its YouTube search uses [RustyPipe](https://crates.io/crates/rustypipe) (YouTube's own API on one shared client and a small Tokio runtime) instead of a yt-dlp process per search:
+### YouTube search
+
+Both editions search YouTube with [RustyPipe](https://crates.io/crates/rustypipe) (YouTube's own API on one shared client and a small Tokio runtime), with yt-dlp as the backup:
 
 - Results arrive page by page: the first page fills the grid, more pages load on scroll.
 - Filters: upload date, length and sort (chips next to the results).
 - The first page of each search is cached in SQLite (`ytsearch_cache`) with stale-while-revalidate: fresh for 1 hour, then shown at once while YouTube is asked again, dropped after 7 days. Change these with the settings `ytsearch_fresh_secs` / `ytsearch_max_age_secs`, or for one run with `--search-fresh <secs>` / `--search-max-age <secs>`.
-- The results line and stderr show the timings (`yt search …: network N ms, since Enter N ms`), for comparing the two paths. `--search-backend ytdlp|rustypipe` picks either one in both editions.
+- If RustyPipe's first page fails (YouTube changed something RustyPipe doesn't handle yet), yt-dlp runs the same search with the same filters: one page of 24 videos, a few seconds, not cached. The results line then ends in "via yt-dlp". A later page that fails is not handed to yt-dlp, which can't continue RustyPipe's pages; scrolling asks RustyPipe again.
+- The results line and stderr show the timings (`yt search …: network N ms, since Enter N ms`). `--search-backend ytdlp` searches with yt-dlp only.
 
 In both editions, typing in the search pill shows **local matches** at once: videos from earlier searches and your followed channels' YouTube videos (table `ytsearch_videos`, an FTS5 index with prefix indexes). Each keystroke takes a few milliseconds and sends nothing to YouTube; Enter searches YouTube, and the local matches stay until its results replace them. Every result card the app receives is added, nothing is fetched just to fill it, and it keeps the 100,000 most recently seen videos (about 36 MB).
 

@@ -26,7 +26,7 @@ pub mod youtube;
 pub mod youtube_play;
 pub mod week;
 pub mod ytdlp;
-/// YouTube search over RustyPipe + Tokio (the media edition's fast path).
+/// YouTube search over RustyPipe + Tokio (the app's search; yt-dlp is the backup).
 #[cfg(feature = "rustypipe")]
 pub mod yt_search;
 
