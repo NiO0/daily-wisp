@@ -419,7 +419,7 @@ component FeedsCard inherits SettingsCard {
             spacing: 2px;
             Text { text: "YouTube subscriptions"; font-weight: 600; color: Theme.c.text-section; }
             Text {
-                text: YtImport.busy ? "Reading the file…"
+                text: YtImport.busy ? (YtImport.busy-text != "" ? YtImport.busy-text : "Reading the file…")
                     : YtImport.error-title != "" ? "\{YtImport.error-title} \{YtImport.error-body}"
                     : "\{YtFeed.channel-count} channels. Import a Takeout ZIP (or CSV, OPML, JSON) again; you review the changes first.";
                 wrap: word-wrap;

@@ -11,8 +11,9 @@
 //! - NewPipe JSON: `{"subscriptions": [{"url": ".../channel/UC..", "name": ".."}]}`.
 //! - Invidious JSON: `{"subscriptions": ["UC..", ..]}` (ids only; the first poll fills in the names).
 //! - Browser extensions: CSV, tab-separated rows (a spreadsheet-style copy) where the id may sit only inside
-//!   the channel link, or plain lines of links. Links by `@handle` carry no id and are left out; a list with
-//!   nothing else says how many handles it has (`ImportError::NoChannels`).
+//!   the channel link, or plain lines of links. Some name channels by `@handle` only (`youtube.com/@name`
+//!   links, as YouTube's own channel list does, with the id column empty): those come back in
+//!   [`ImportFile::handles`], for the app to look up (`yt_search::resolve_handles_blocking`).
 //!   The app's own Firefox exporter should write Takeout's CSV: `Channel Id,Channel Url,Channel Title`.
 //! - Any of these re-saved as UTF-16: Excel's "Unicode Text", PowerShell 5.1's `>` and `Out-File`.
 
@@ -34,14 +35,22 @@ pub struct ImportedChannel {
     pub name: String,
 }
 
+/// A channel the file names by `@handle` alone, without its channel id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedHandle {
+    /// Without the `@`, spelled as in the file.
+    pub handle: String,
+    /// Empty when the file has no names.
+    pub name: String,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImportError {
     /// A ZIP with no file that lists channels. `files` is how many files it held, for the error message
     /// ("this archive has 214 files but no subscriptions": the user ticked more than subscriptions).
     NoSubscriptions { files: usize },
-    /// A single file (or pasted list) that lists no channels. `handles` counts the channels it names by
-    /// `@handle` alone, which can't be imported (an extension export without ids).
-    NoChannels { handles: usize },
+    /// A single file (or pasted list) that lists no channels, by id or by `@handle`.
+    NoChannels,
     Unreadable(String),
 }
 
@@ -52,11 +61,7 @@ impl std::fmt::Display for ImportError {
                 let s = if *files == 1 { "" } else { "s" };
                 write!(f, "The archive has {files} file{s} but no subscriptions list.")
             }
-            ImportError::NoChannels { handles: 0 } => write!(f, "The file lists no YouTube channels."),
-            ImportError::NoChannels { handles } => {
-                let s = if *handles == 1 { "" } else { "s" };
-                write!(f, "The file names {handles} channel{s} by @handle only, without channel IDs.")
-            }
+            ImportError::NoChannels => write!(f, "The file lists no YouTube channels."),
             ImportError::Unreadable(e) => write!(f, "Couldn't read the file: {e}"),
         }
     }
@@ -69,6 +74,8 @@ pub struct ImportFile {
     /// The file the channels came from (the entry path inside a ZIP).
     pub source: String,
     pub channels: Vec<ImportedChannel>,
+    /// Channels named by `@handle` alone (none of them has an id in `channels`), in file order, each once.
+    pub handles: Vec<ImportedHandle>,
 }
 
 /// A followed channel as the merge preview shows it.
@@ -108,11 +115,11 @@ pub fn read_subscriptions(path: &Path) -> Result<ImportFile, ImportError> {
 
 /// The channels in `text`, or why there are none.
 fn list_of(source: String, text: &str) -> Result<ImportFile, ImportError> {
-    let channels = parse_str(text);
-    if channels.is_empty() {
-        return Err(ImportError::NoChannels { handles: count_handles(text) });
+    let Found { channels, handles } = parse_str(text);
+    if channels.is_empty() && handles.is_empty() {
+        return Err(ImportError::NoChannels);
     }
-    Ok(ImportFile { source, channels })
+    Ok(ImportFile { source, channels, handles })
 }
 
 fn read_zip(path: &Path) -> Result<ImportFile, ImportError> {
@@ -132,9 +139,11 @@ fn read_zip(path: &Path) -> Result<ImportFile, ImportError> {
             continue;
         }
         let Ok(bytes) = read_limited(entry) else { continue };
-        let channels = parse(&bytes);
+        // A list counts here only with channel ids (its handles come along): a Takeout has ids, and other
+        // files in an archive could link channels by handle without being a subscriptions list.
+        let Found { channels, handles } = parse_str(&decode(&bytes));
         if !channels.is_empty() {
-            return Ok(ImportFile { source: name.clone(), channels });
+            return Ok(ImportFile { source: name.clone(), channels, handles });
         }
     }
     Err(ImportError::NoSubscriptions { files: names.iter().filter(|n| !n.ends_with('/')).count() })
@@ -150,14 +159,41 @@ fn read_limited(r: impl Read) -> Result<Vec<u8>, ImportError> {
     Ok(bytes)
 }
 
+/// Adds the channels looked up for `file.handles` to `file.channels` (`found[i]` is handle i's channel id, or
+/// why there is none): each id once, named as the file names it, else `@handle` until the first poll names
+/// it. Empties `handles` and returns the ones not found, with why.
+pub fn add_found_handles(file: &mut ImportFile, found: Vec<Result<String, String>>) -> Vec<(String, String)> {
+    let mut seen: HashSet<String> = file.channels.iter().map(|c| c.external_id.clone()).collect();
+    let mut missing = Vec::new();
+    for (h, result) in std::mem::take(&mut file.handles).into_iter().zip(found) {
+        match result {
+            Ok(id) if seen.insert(id.clone()) => {
+                let name = if h.name.is_empty() { format!("@{}", h.handle) } else { h.name };
+                file.channels.push(ImportedChannel { external_id: id, name });
+            }
+            Ok(_) => {}
+            Err(e) => missing.push((h.handle, e)),
+        }
+    }
+    missing
+}
+
 /// A list pasted from the clipboard (browser extensions that copy the list instead of saving a file).
 pub fn parse_text(text: &str) -> Result<ImportFile, ImportError> {
     list_of("Pasted list".into(), text)
 }
 
-/// Channels listed in one file, in file order, without duplicates. Empty if it is not a subscriptions list.
+/// Channels listed by id in one file, in file order, without duplicates. Empty if it is not a subscriptions
+/// list.
 pub fn parse(bytes: &[u8]) -> Vec<ImportedChannel> {
-    parse_str(&decode(bytes))
+    parse_str(&decode(bytes)).channels
+}
+
+/// What a file lists: channels by id, and channels by `@handle` alone.
+#[derive(Debug, Default)]
+struct Found {
+    channels: Vec<ImportedChannel>,
+    handles: Vec<ImportedHandle>,
 }
 
 /// A file's text: UTF-16 when it starts with a UTF-16 byte order mark or looks like UTF-16 without one,
@@ -198,66 +234,84 @@ fn utf16_without_bom(bytes: &[u8]) -> Option<bool> {
     }
 }
 
-/// Distinct channels named by `@handle`: `youtube.com/@name` links, or a field that is just `@name`
-/// (start of the text, after a separator, a space or a quote). A handle is 3-30 letters, digits, `_`, `-`
-/// or `.`; an e-mail address is not one.
-fn count_handles(text: &str) -> usize {
-    let starts_field = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';');
-    let mut seen = HashSet::new();
-    for (at, _) in text.match_indices('@') {
-        let before = &text[..at];
-        let link = before.get(before.len().saturating_sub(12)..).is_some_and(|s| s.eq_ignore_ascii_case("youtube.com/"));
-        if !link && !before.chars().next_back().is_none_or(starts_field) {
-            continue;
-        }
-        let name: String = text[at + 1..]
-            .chars()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
-            .flat_map(char::to_lowercase)
-            .collect();
-        if (3..=30).contains(&name.chars().count()) {
-            seen.insert(name);
+/// The handle (without the `@`) that a field names: a `youtube.com/@name` link (www., m. or no subdomain;
+/// whatever follows the name is ignored), or a field that is just `@name`. A handle is 3-30 letters, digits,
+/// `_`, `-` or `.`; links percent-encode the non-Latin ones, decoded here. An e-mail address is not one.
+fn find_handle(field: &str) -> Option<String> {
+    let field = field.trim();
+    let handle_char = |c: char| c.is_alphanumeric() || matches!(c, '_' | '-' | '.');
+    let valid = |name: &str| (3..=30).contains(&name.chars().count()) && name.chars().all(handle_char);
+    if let Some(name) = field.strip_prefix('@') {
+        return valid(name).then(|| name.to_string());
+    }
+    const LINK: &str = "youtube.com/@";
+    // ASCII lowercasing keeps every byte where it was, so `at` indexes `field` too.
+    let at = field.to_ascii_lowercase().find(LINK)?;
+    if field[..at].chars().next_back().is_some_and(|c| c != '/' && c != '.') {
+        return None;
+    }
+    let rest = &field[at + LINK.len()..];
+    let name = percent_decode(&rest[..rest.find(|c: char| !handle_char(c) && c != '%').unwrap_or(rest.len())])?;
+    valid(&name).then_some(name)
+}
+
+/// `%D9%82` → `ق`. None when an escape is malformed or the bytes aren't UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let mut bytes = Vec::with_capacity(s.len());
+    let mut i = 0;
+    while i < s.len() {
+        if s.as_bytes()[i] == b'%' {
+            bytes.push(u8::from_str_radix(s.get(i + 1..i + 3)?, 16).ok()?);
+            i += 3;
+        } else {
+            bytes.push(s.as_bytes()[i]);
+            i += 1;
         }
     }
-    seen.len()
+    String::from_utf8(bytes).ok()
 }
 
-fn parse_str(text: &str) -> Vec<ImportedChannel> {
+fn parse_str(text: &str) -> Found {
     let text = text.trim_start_matches('\u{feff}').trim_start();
-    let found = if text.starts_with('<') {
-        parse_opml(text)
+    let mut found = Found::default();
+    if text.starts_with('<') {
+        parse_opml(text, &mut found);
     } else if text.starts_with('{') || text.starts_with('[') {
-        parse_json(text)
+        parse_json(text, &mut found);
     } else {
-        parse_csv(text)
-    };
+        parse_csv(text, &mut found);
+    }
     let mut seen = HashSet::new();
-    found.into_iter().filter(|c| seen.insert(c.external_id.clone())).collect()
+    found.channels.retain(|c| seen.insert(c.external_id.clone()));
+    // Handles are not case-sensitive on YouTube.
+    let mut seen = HashSet::new();
+    found.handles.retain(|h| seen.insert(h.handle.to_lowercase()));
+    found
 }
 
-fn parse_csv(text: &str) -> Vec<ImportedChannel> {
+fn parse_csv(text: &str, found: &mut Found) {
     // A spreadsheet paste is tab-separated; a CSV file uses commas.
     let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or_default();
     let sep = if first.contains('\t') { '\t' } else { ',' };
-    csv_rows(text, sep)
-        .into_iter()
-        .filter_map(|row| {
-            // A bare id column wins (Takeout also has the URL column), else the id inside a link. The header
-            // row has no id, so it drops out here. The title is the last field that is neither an id nor a link.
-            let id = row
-                .iter()
-                .map(|f| f.trim())
-                .find(|f| is_channel_id(f))
-                .or_else(|| row.iter().find_map(|f| find_channel_id(f)))?;
-            let name = row
+    for row in csv_rows(text, sep) {
+        let fields: Vec<&str> = row.iter().map(|f| f.trim()).collect();
+        // The title is the last field that is neither an id, a link nor a handle.
+        let name = || {
+            let title = fields
                 .iter()
                 .rev()
-                .map(|f| f.trim())
-                .find(|f| !f.is_empty() && find_channel_id(f).is_none() && !f.contains("://"))
-                .unwrap_or_default();
-            Some(ImportedChannel { external_id: id.to_string(), name: name.to_string() })
-        })
-        .collect()
+                .find(|f| !f.is_empty() && find_channel_id(f).is_none() && !f.contains("://") && find_handle(f).is_none());
+            title.copied().unwrap_or_default().to_string()
+        };
+        // A bare id column wins (Takeout also has the URL column), else the id inside a link, else a handle.
+        // The header row names none of them, so it drops out here.
+        let id = fields.iter().copied().find(|f| is_channel_id(f)).or_else(|| fields.iter().find_map(|f| find_channel_id(f)));
+        if let Some(id) = id {
+            found.channels.push(ImportedChannel { external_id: id.to_string(), name: name() });
+        } else if let Some(handle) = fields.iter().find_map(|f| find_handle(f)) {
+            found.handles.push(ImportedHandle { handle, name: name() });
+        }
+    }
 }
 
 /// RFC 4180 rows: quoted fields may hold the separator, doubled quotes and line breaks.
@@ -289,65 +343,72 @@ fn csv_rows(text: &str, sep: char) -> Vec<Vec<String>> {
     rows
 }
 
-fn parse_opml(text: &str) -> Vec<ImportedChannel> {
+fn parse_opml(text: &str, found: &mut Found) {
     let mut reader = Reader::from_str(text);
-    let mut out = Vec::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == b"outline" => {
-                let (mut id, mut title, mut text) = (None, String::new(), String::new());
+                let (mut id, mut handle, mut title, mut text) = (None, None, String::new(), String::new());
                 for attr in e.attributes().flatten() {
                     let value = attr.unescape_value().map(|v| v.into_owned()).unwrap_or_default();
                     match attr.key.local_name().as_ref() {
-                        b"xmlUrl" | b"htmlUrl" | b"url" if id.is_none() => {
-                            id = find_channel_id(&value).map(str::to_string)
+                        b"xmlUrl" | b"htmlUrl" | b"url" => {
+                            id = id.or_else(|| find_channel_id(&value).map(str::to_string));
+                            handle = handle.or_else(|| find_handle(&value));
                         }
                         b"title" => title = value,
                         b"text" => text = value,
                         _ => {}
                     }
                 }
+                let name = if title.is_empty() { text } else { title };
                 if let Some(external_id) = id {
-                    let name = if title.is_empty() { text } else { title };
-                    out.push(ImportedChannel { external_id, name });
+                    found.channels.push(ImportedChannel { external_id, name });
+                } else if let Some(handle) = handle {
+                    found.handles.push(ImportedHandle { handle, name });
                 }
             }
             Ok(Event::Eof) | Err(_) => break,
             _ => {}
         }
     }
-    out
 }
 
-fn parse_json(text: &str) -> Vec<ImportedChannel> {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Vec::new() };
-    let mut out = Vec::new();
-    walk_json(&value, &mut out);
-    out
+fn parse_json(text: &str, found: &mut Found) {
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(text) {
+        walk_json(&value, found);
+    }
 }
 
-/// Any object with a channel id in `url`/`channel_id`/`channelId`/`id`, plus bare id strings in arrays.
-fn walk_json(value: &serde_json::Value, out: &mut Vec<ImportedChannel>) {
+/// Any object with a channel id in `url`/`channel_id`/`channelId`/`id`, else with a handle there or in
+/// `handle`/`customUrl`; plus bare id or handle strings in arrays.
+fn walk_json(value: &serde_json::Value, found: &mut Found) {
     use serde_json::Value;
     match value {
         Value::Object(map) => {
-            let id = ["url", "channel_id", "channelId", "channelUrl", "channel_url", "link", "href", "id", "authorId"]
-                .iter()
-                .filter_map(|k| map.get(*k)?.as_str())
-                .find_map(find_channel_id);
-            if let Some(id) = id {
-                let name = ["name", "title", "author", "channelName", "channelTitle"]
-                    .iter()
-                    .find_map(|k| map.get(*k)?.as_str())
-                    .unwrap_or_default();
-                out.push(ImportedChannel { external_id: id.to_string(), name: name.trim().to_string() });
+            let get = move |keys: &'static [&'static str]| keys.iter().filter_map(move |k| map.get(*k)?.as_str());
+            const LINKS: &[&str] =
+                &["url", "channel_id", "channelId", "channelUrl", "channel_url", "link", "href", "id", "authorId"];
+            let name = || {
+                let name = get(&["name", "title", "author", "channelName", "channelTitle"]).next().unwrap_or_default();
+                name.trim().to_string()
+            };
+            if let Some(id) = get(LINKS).find_map(find_channel_id) {
+                found.channels.push(ImportedChannel { external_id: id.to_string(), name: name() });
+            } else if let Some(handle) = get(LINKS).chain(get(&["handle", "customUrl"])).find_map(find_handle) {
+                found.handles.push(ImportedHandle { handle, name: name() });
             } else {
-                map.values().for_each(|v| walk_json(v, out));
+                map.values().for_each(|v| walk_json(v, found));
             }
         }
         Value::Array(items) => items.iter().for_each(|v| match v.as_str() {
-            Some(s) if is_channel_id(s) => out.push(ImportedChannel { external_id: s.into(), name: String::new() }),
-            _ => walk_json(v, out),
+            Some(s) if is_channel_id(s) => found.channels.push(ImportedChannel { external_id: s.into(), name: String::new() }),
+            Some(s) => {
+                if let Some(handle) = find_handle(s) {
+                    found.handles.push(ImportedHandle { handle, name: String::new() });
+                }
+            }
+            None => walk_json(v, found),
         }),
         _ => {}
     }
@@ -399,7 +460,7 @@ mod tests {
         // JSON with extension-style keys.
         let json = format!(r#"[{{"channelTitle":"T","channelUrl":"https://www.youtube.com/channel/{A}"}}]"#);
         assert_eq!(ids(&parse(json.as_bytes())), [(A, "T")]);
-        assert_eq!(parse_text("nothing here"), Err(ImportError::NoChannels { handles: 0 }));
+        assert_eq!(parse_text("nothing here"), Err(ImportError::NoChannels));
     }
 
     fn utf16(text: &str, big_endian: bool, bom: bool) -> Vec<u8> {
@@ -426,23 +487,73 @@ mod tests {
         assert_eq!(ids(&parse(csv.as_bytes())), [(A, "Ünïcode")]);
     }
 
+    fn handles(h: &[ImportedHandle]) -> Vec<(&str, &str)> {
+        h.iter().map(|h| (h.handle.as_str(), h.name.as_str())).collect()
+    }
+
     #[test]
-    fn handle_only_lists_say_how_many_handles() {
+    fn handle_lists_come_back_as_handles() {
         // Links and bare handles, one repeated in another case; an e-mail address and a lone @ are not handles.
         let csv = "Name,URL,Handle\n\
                    Kurzgesagt,https://www.youtube.com/@kurzgesagt,@kurzgesagt\n\
                    Jeff,https://m.youtube.com/@JeffNippard,\n\
                    Contact,mail me at someone@example.com,\n\
                    Tom @ Home,,@KURZGESAGT\n";
-        assert_eq!(parse_text(csv), Err(ImportError::NoChannels { handles: 2 }));
+        let file = parse_text(csv).unwrap();
+        assert!(file.channels.is_empty());
+        assert_eq!(handles(&file.handles), [("kurzgesagt", "Kurzgesagt"), ("JeffNippard", "Jeff")]);
         let path = std::env::temp_dir().join(format!("mf-import-handles-{}.csv", std::process::id()));
         std::fs::write(&path, utf16(csv, false, true)).unwrap();
         let got = read_subscriptions(&path);
         std::fs::remove_file(&path).unwrap();
-        assert_eq!(got, Err(ImportError::NoChannels { handles: 2 }));
-        // A list with ids imports them, whatever handles sit beside them.
-        let mixed = format!("{csv}Kurz,https://www.youtube.com/channel/{A}\n");
-        assert_eq!(ids(&parse_text(&mixed).unwrap().channels), [(A, "Kurz")]);
+        assert_eq!(handles(&got.unwrap().handles), [("kurzgesagt", "Kurzgesagt"), ("JeffNippard", "Jeff")]);
+        // A list with ids keeps them, and the handles beside them.
+        let mixed = parse_text(&format!("{csv}Kurz,https://www.youtube.com/channel/{A}\n")).unwrap();
+        assert_eq!(ids(&mixed.channels), [(A, "Kurz")]);
+        assert_eq!(mixed.handles.len(), 2);
+    }
+
+    #[test]
+    fn chrome_extension_exports_by_handle() {
+        // "Youtube Subs & Playlist Saver" (10 Dec 2026), both CSV layouts: the id column is empty in each.
+        let youtube_csv = "channel_id,channel_url\n\"\",\"https://www.youtube.com/@kurzgesagt\"\n\"\",\"https://www.youtube.com/@veritasium\"\n";
+        assert_eq!(handles(&parse_text(youtube_csv).unwrap().handles), [("kurzgesagt", ""), ("veritasium", "")]);
+        let named = "name,link,channelId\n\"Kurzgesagt – In a Nutshell\",\"https://www.youtube.com/@kurzgesagt\",\"\"\n";
+        assert_eq!(handles(&parse_text(named).unwrap().handles), [("kurzgesagt", "Kurzgesagt – In a Nutshell")]);
+        // JSON with a handle key, and OPML with a handle link.
+        let json = r#"[{"title":"Veritasium","customUrl":"@veritasium"},{"title":"No channel"}]"#;
+        assert_eq!(handles(&parse_text(json).unwrap().handles), [("veritasium", "Veritasium")]);
+        let opml = r#"<opml><body><outline text="V" htmlUrl="https://youtube.com/@veritasium/videos"/></body></opml>"#;
+        assert_eq!(handles(&parse_text(opml).unwrap().handles), [("veritasium", "V")]);
+    }
+
+    #[test]
+    fn found_handles_join_the_channels() {
+        let csv = format!(
+            "name,link\nKurz,https://www.youtube.com/channel/{A}\nKurz again,https://www.youtube.com/@kurzgesagt\n\
+             ,https://www.youtube.com/@JeffNippard\nGone,https://www.youtube.com/@gone-channel\n"
+        );
+        let mut file = parse_text(&csv).unwrap();
+        let found = vec![Ok(A.to_string()), Ok(B.to_string()), Err("not found".to_string())];
+        let missing = add_found_handles(&mut file, found);
+        // The handle that is the same channel as an id row adds nothing; one without a name is named by handle.
+        assert_eq!(ids(&file.channels), [(A, "Kurz"), (B, "@JeffNippard")]);
+        assert!(file.handles.is_empty());
+        assert_eq!(missing, [("gone-channel".to_string(), "not found".to_string())]);
+    }
+
+    #[test]
+    fn handles_in_links_and_fields() {
+        assert_eq!(find_handle("https://www.youtube.com/@Veritasium/videos?si=x").as_deref(), Some("Veritasium"));
+        assert_eq!(find_handle("YOUTUBE.COM/@abc.def").as_deref(), Some("abc.def"));
+        // Non-Latin handles come percent-encoded in links.
+        assert_eq!(find_handle("https://www.youtube.com/@%D9%82%D9%87%D9%88%D8%A9_tv").as_deref(), Some("قهوة_tv"));
+        assert_eq!(find_handle("https://www.youtube.com/@%D9%8").as_deref(), None);
+        assert_eq!(find_handle(" @kurzgesagt ").as_deref(), Some("kurzgesagt"));
+        assert_eq!(find_handle("@ab"), None);
+        assert_eq!(find_handle("someone@example.com"), None);
+        assert_eq!(find_handle("https://notyoutube.com/@abc"), None);
+        assert_eq!(find_handle("@two words"), None);
     }
 
     #[test]

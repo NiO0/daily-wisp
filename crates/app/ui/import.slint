@@ -17,6 +17,8 @@ export struct ImportRow {
 export global YtImport {
     // Reading the chosen file.
     in property <bool> busy;
+    // While busy, when it's more than reading: "Finding channels… 40 of 176" (a list of @handles).
+    in property <string> busy-text;
     // Error banner over the steps ("No subscriptions list in that ZIP."), and the step to redo (0 = none).
     in property <string> error-title;
     in property <string> error-body;
@@ -24,6 +26,8 @@ export global YtImport {
     // The review dialog.
     in property <bool> open;
     in property <string> source;
+    // Under the title, when some @handles weren't found.
+    in property <string> note;
     in property <[ImportRow]> rows;
     in property <int> new-count;
     in property <int> removed-count;
@@ -237,7 +241,8 @@ component DropCard inherits Rectangle {
             }
         }
         Text {
-            text: YtImport.busy ? "Reading the file…" : YtImport.drag-over ? "Let go to import" : "Drop the file here";
+            text: YtImport.busy ? (YtImport.busy-text != "" ? YtImport.busy-text : "Reading the file…")
+                : YtImport.drag-over ? "Let go to import" : "Drop the file here";
             horizontal-alignment: center;
             font-size: Tok.font-card-title-size;
             font-weight: Tok.font-card-title-weight;
@@ -518,6 +523,11 @@ export component ImportDialog inherits Rectangle {
                 text: "From \{YtImport.source}. Nothing changes until you confirm.";
                 wrap: word-wrap;
                 color: Theme.c.text-secondary;
+            }
+            if YtImport.note != "": Text {
+                text: YtImport.note;
+                wrap: word-wrap;
+                color: Theme.c.status-warning;
             }
             HorizontalLayout {
                 spacing: Tok.space-s;

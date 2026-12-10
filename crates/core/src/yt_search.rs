@@ -4,6 +4,8 @@
 //! One RustyPipe client and one small Tokio runtime serve the whole process, so the HTTP connection
 //! (TLS included) and YouTube's visitor data are reused from one search to the next. Both start on first
 //! use, or early through [`warm`]. Results keep only what a card shows ([`SearchResult`]).
+//!
+//! The same client looks up the channels an import names by `@handle` only ([`resolve_handles_blocking`]).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -11,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use rustypipe::client::RustyPipe;
 use rustypipe::model::paginator::{ContinuationEndpoint, Paginator};
-use rustypipe::model::VideoItem;
+use rustypipe::model::{UrlTarget, VideoItem};
 use rustypipe::param::search_filter::{ItemType, Length as RpLength, Order, SearchFilter, UploadDate};
 use tokio::runtime::Runtime;
 
@@ -203,6 +205,56 @@ async fn fetch_page(query: &str, filters: Filters, cursor: Option<&Cursor>) -> R
     })
 }
 
+/// How many handle lookups run at once.
+const HANDLE_LOOKUPS: usize = 8;
+
+/// Looks up the channel id behind each `@handle` (given without the `@`), a few at a time: one small request
+/// each (YouTube's `navigation/resolve_url`; 176 handles took 2.7 s on 10 Dec 2026), and yt-dlp for the few
+/// YouTube answers without a channel. Blocks until all are done, calling `progress(done)` on this thread after
+/// each. Results in the order of `handles`. Never call it on the runtime's own thread.
+pub fn resolve_handles_blocking(handles: &[String], mut progress: impl FnMut(usize)) -> Vec<Result<String, String>> {
+    runtime().block_on(async {
+        let mut out: Vec<Option<Result<String, String>>> = vec![None; handles.len()];
+        let mut set = tokio::task::JoinSet::new();
+        let (mut next, mut done) = (0, 0);
+        loop {
+            while set.len() < HANDLE_LOOKUPS && next < handles.len() {
+                let (i, handle) = (next, handles[next].clone());
+                set.spawn(async move { (i, resolve_handle(handle).await) });
+                next += 1;
+            }
+            let Some(joined) = set.join_next().await else { break };
+            if let Ok((i, result)) = joined {
+                out[i] = Some(result);
+            }
+            done += 1;
+            progress(done);
+        }
+        out.into_iter().map(|r| r.unwrap_or_else(|| Err("the lookup stopped".into()))).collect()
+    })
+}
+
+async fn resolve_handle(handle: String) -> Result<String, String> {
+    use rustypipe::error::{Error, ExtractionError};
+    // youtube.com without www.: RustyPipe then sends any handle to YouTube. With www. it first matches the path
+    // against its own pattern, which a percent-encoded (non-Latin) handle fails.
+    let why = match client().query().resolve_url(format!("https://youtube.com/@{handle}"), false).await {
+        Ok(UrlTarget::Channel { id }) => return Ok(id),
+        // YouTube sometimes answers with a redirect to the channel's old custom URL instead (2 of 176 handles,
+        // 10 Dec 2026), and that doesn't always lead back to it. The channel page still names it; yt-dlp reads it.
+        Ok(_) => "not a channel".to_string(),
+        Err(e @ Error::Extraction(ExtractionError::InvalidData(_))) => e.to_string(),
+        // No such channel, or no answer: yt-dlp would do no better, only slower.
+        Err(e) => return Err(e.to_string()),
+    };
+    let input = format!("@{handle}");
+    match tokio::task::spawn_blocking(move || crate::ytdlp::resolve_channel(&input)).await {
+        Ok(Ok((id, _))) => Ok(id),
+        Ok(Err(e)) => Err(format!("{why}; yt-dlp: {e}")),
+        Err(e) => Err(format!("{why}; yt-dlp: {e}")),
+    }
+}
+
 fn to_result(v: VideoItem) -> SearchResult {
     let (channel, channel_id) = v.channel.map(|c| (c.name, c.id)).unwrap_or_default();
     SearchResult {
@@ -242,5 +294,20 @@ mod tests {
         let p2 = page_blocking("rust programming", Filters::default(), Some(&next)).unwrap();
         assert!(!p2.results.is_empty());
         eprintln!("page 1: {} in {:?}, page 2: {} in {:?}", p.results.len(), p.took, p2.results.len(), p2.took);
+    }
+
+    /// Live network test: `cargo test -p daily-wisp-core --features rustypipe -- --ignored live_handles --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_handles() {
+        let handles = ["kurzgesagt", "Veritasium", "no-such-handle-here-x7q2"].map(String::from);
+        let start = Instant::now();
+        let mut seen = 0;
+        let got = resolve_handles_blocking(&handles, |done| seen = done);
+        eprintln!("{got:?} in {:?}", start.elapsed());
+        assert_eq!(seen, 3);
+        assert_eq!(got[0].as_deref(), Ok("UCsXVk37bltHxD1rDPwtNM8Q"));
+        assert_eq!(got[1].as_deref(), Ok("UCHnyfMqiRRG1u-2MsSQLbXA"));
+        assert!(got[2].is_err());
     }
 }
