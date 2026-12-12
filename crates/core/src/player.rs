@@ -118,6 +118,8 @@ pub struct MpvOptions {
     /// The app's own mpv config folder (`--config-dir`): the ModernZ controls. None leaves mpv
     /// with the user's config and its built-in controls.
     pub config_dir: Option<PathBuf>,
+    /// Starting volume (0-100), the one the user last set: mpv's `--volume`.
+    pub volume: u32,
 }
 
 /// Free space the video cache always leaves on its drive (the user's rule: cache only above 5 GB free).
@@ -163,6 +165,13 @@ pub enum MpvEvent {
     Fullscreen(bool),
     /// mpv's pause changed (its own button, space, or `set_paused`): the Windows media session follows.
     Paused(bool),
+    /// mpv's volume changed (its slider, the wheel, the keys).
+    Volume(f64),
+    /// A quality was picked in mpv's right-click menu (`QUALITY_MESSAGE`).
+    Quality(Quality),
+    /// The watched file downloads barely faster than it plays (`SlowCheck`); `Mpv::refetch` gets a fresh
+    /// link. Reported once per file.
+    Slow,
     /// mpv is gone: quit by the user (`q`) or crashed.
     Exited,
 }
@@ -238,6 +247,7 @@ pub fn mpv_args(opts: &MpvOptions, url: Option<&str>, quality: Quality, ipc: &st
         // Playlists the app resolved itself (twitch_play) are already streams, like googlevideo's.
         ytdl_hook_arg(&["%.m3u8", GOOGLEVIDEO]),
         format!("--demuxer-max-bytes={}MiB", opts.cache_mb),
+        format!("--volume={}", opts.volume.min(100)),
     ];
     args.extend(include_arg());
     match &opts.cache_dir {
@@ -250,7 +260,10 @@ pub fn mpv_args(opts: &MpvOptions, url: Option<&str>, quality: Quality, ipc: &st
         None => args.push(format!("--demuxer-max-back-bytes={}MiB", (opts.cache_mb / 4).max(1))),
     }
     match opts.wid {
-        Some(wid) => args.push(format!("--wid={wid}")),
+        // Keep mpv's window when a file has no picture (an Audio only stream that `audio_picture` could not
+        // give one): without it mpv closes its window, the slot shows through to the desktop behind the app,
+        // and the controls go with it.
+        Some(wid) => args.extend([format!("--wid={wid}"), "--force-window=yes".into()]),
         None => args.push("--force-window=immediate".into()),
     }
     if let Some(dir) = &opts.config_dir {
@@ -263,6 +276,12 @@ pub fn mpv_args(opts: &MpvOptions, url: Option<&str>, quality: Quality, ipc: &st
     }
     args
 }
+
+/// The right-click menu's Quality items (crates/app/mpv/menu.conf) send `script-message <this> <Quality::key>`;
+/// mpv passes it on to IPC clients as a `client-message` event.
+pub const QUALITY_MESSAGE: &str = "daily-wisp-quality";
+/// The quality of the file mpv has, as a `Quality::key`, for the menu's checkmarks (`p["user-data/..."]`).
+const QUALITY_PROPERTY: &str = "user-data/daily-wisp-quality";
 
 /// Turns one IPC line into an event. Error log lines are collected in `log` and attached to the next
 /// failure, because mpv's own reason ("loading failed") does not say why.
@@ -294,6 +313,8 @@ fn event(v: &Value, log: &mut Vec<String>) -> Option<MpvEvent> {
         }
         "property-change" if v["name"] == "fullscreen" => v["data"].as_bool().map(MpvEvent::Fullscreen),
         "property-change" if v["name"] == "pause" => v["data"].as_bool().map(MpvEvent::Paused),
+        "property-change" if v["name"] == "volume" => v["data"].as_f64().map(MpvEvent::Volume),
+        "client-message" if v["args"][0] == QUALITY_MESSAGE => v["args"][1].as_str().and_then(Quality::from_key).map(MpvEvent::Quality),
         _ => None,
     }
 }
@@ -397,6 +418,9 @@ const REQUEST_SIZE: u32 = 4 << 20;
 pub(crate) struct Playable {
     pub(crate) file: String,
     pub(crate) options: Vec<String>,
+    /// Subtitle tracks to add once the file plays (`Tickets::subs`), not with the file: mpv would fetch
+    /// them before the first frame.
+    pub(crate) subs: Vec<crate::youtube_play::Subtitle>,
 }
 
 /// `key=value` for a loadfile option list, quoted so commas and `=` in the value stay in it.
@@ -413,7 +437,7 @@ fn youtube_playable(s: crate::youtube_play::Streams) -> Playable {
     if let Some(path) = chapters_file(&s) {
         options.push(opt("chapters-file", &path.to_string_lossy()));
     }
-    Playable { file: s.main, options }
+    Playable { file: s.main, options, subs: s.subtitles }
 }
 
 /// Writes a video's chapters where `--chapters-file` reads them: one small file per video in the temp
@@ -430,6 +454,42 @@ fn chapters_file(s: &crate::youtube_play::Streams) -> Option<PathBuf> {
     let path = dir.join(format!("{id}.ffmeta"));
     std::fs::write(&path, crate::youtube_play::ffmetadata(&s.chapters)).ok()?;
     Some(path)
+}
+
+/// One `sub-add` for the IPC as a plain command line with mpv's `async` prefix, so mpv fetches the track on
+/// a worker thread and playback does not wait (each fetch took 80-200 ms on the core thread). Not as a
+/// JSON message with `"async": true`: mpv 0.42 on Windows hangs up the IPC connection on that (tested 12
+/// Dec 2026), and the app took the lost connection for mpv quitting and closed the video at its first
+/// frame. Plain lines get no reply.
+pub(crate) fn sub_add_line(s: &crate::youtube_play::Subtitle) -> String {
+    let quote = |v: &str| {
+        let escaped: String = v
+            .chars()
+            .filter(|c| !c.is_control())
+            .flat_map(|c| match c {
+                '"' | '\\' => vec!['\\', c],
+                c => vec![c],
+            })
+            .collect();
+        format!("\"{escaped}\"")
+    };
+    format!("async sub-add {} auto {} {}\n", quote(&s.url), quote(&s.title), quote(&s.lang))
+}
+
+/// What the window shows for an Audio only file, as `loadfile` options: the video's thumbnail as cover art
+/// for YouTube (one still image, nothing to decode per frame), else a small waveform ffmpeg draws at a low
+/// frame rate. Other qualities show the video and get nothing.
+pub(crate) fn audio_picture(url: &str, quality: Quality) -> Vec<String> {
+    if quality != Quality::Audio {
+        return Vec::new();
+    }
+    let id = crate::youtube_play::video_id(url)
+        .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
+    if let Some(id) = id {
+        return vec![opt("cover-art-files", &format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))];
+    }
+    let color = if url.contains("twitch.tv") { "0xB57EE6" } else { "0xF06A6A" };
+    vec![opt("lavfi-complex", &format!("[aid1]asplit[ao][w];[w]showwaves=s=640x240:mode=cline:rate=15:colors={color}[vo]"))]
 }
 
 /// Finds stream URLs the app can resolve better than mpv's yt-dlp hook (Twitch: faster; YouTube: no
@@ -473,6 +533,11 @@ pub(crate) struct Tickets {
     pub(crate) wanted: AtomicU64,
     /// The load whose `loadfile` was sent last.
     pub(crate) sent: AtomicU64,
+    /// Subtitle tracks for a load (its ticket), added by the event thread at that file's first frame.
+    pub(crate) subs: std::sync::Mutex<Option<(u64, Vec<crate::youtube_play::Subtitle>)>>,
+    /// The file is being watched, not preloaded: only then does a slow download count (`SlowCheck`). A
+    /// preload stops reading ahead after a few seconds on purpose.
+    pub(crate) watching: std::sync::atomic::AtomicBool,
 }
 
 impl Tickets {
@@ -482,6 +547,70 @@ impl Tickets {
 
     pub(crate) fn wanted(&self, ticket: u64) -> bool {
         self.wanted.load(Ordering::SeqCst) == ticket
+    }
+
+    /// Keeps `subs` for the load `ticket`, replacing any earlier load's.
+    pub(crate) fn set_subs(&self, ticket: u64, subs: Vec<crate::youtube_play::Subtitle>) {
+        *self.subs.lock().unwrap_or_else(|e| e.into_inner()) = Some((ticket, subs));
+    }
+
+    /// The subtitle tracks kept for the load `ticket`, once: another load's are left alone.
+    pub(crate) fn take_subs(&self, ticket: u64) -> Vec<crate::youtube_play::Subtitle> {
+        let mut kept = self.subs.lock().unwrap_or_else(|e| e.into_inner());
+        match kept.take() {
+            Some((t, subs)) if t == ticket => subs,
+            other => {
+                *kept = other;
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// How long a download has to stay slow before `SlowCheck` calls it slow.
+const SLOW_WINDOW_SECS: f64 = 10.0;
+/// Seconds of media fetched per second below which a download counts as slow: barely faster than it plays,
+/// so every jump or network hiccup stalls it. YouTube hands out some stream links that it serves at a crawl
+/// (measured 12 Dec 2026: 0.07-0.13 MiB/s on one link, 2-3 MiB/s on a fresh link for the same video a while
+/// later), so a fresh link usually helps.
+const SLOW_RATE: f64 = 1.3;
+/// With this much read ahead, playback is safe however fast the rest comes.
+const ENOUGH_AHEAD_SECS: f64 = 30.0;
+
+/// Watches a playing file's read-ahead (mpv's `demuxer-cache-state`) for a download that keeps up with
+/// playback at less than `SLOW_RATE` for `SLOW_WINDOW_SECS`. Times are in seconds from any fixed point.
+#[derive(Debug, Default)]
+pub(crate) struct SlowCheck {
+    /// The window's start: (time, the media time the cache reached then).
+    start: Option<(f64, f64)>,
+}
+
+impl SlowCheck {
+    /// Starts over: a new file, a seek, or after reporting.
+    pub(crate) fn reset(&mut self) {
+        self.start = None;
+    }
+
+    /// One cache sample: `end` is the media time the cache reaches, `ahead` the seconds read ahead of the
+    /// playback position, `downloading` false when mpv has stopped reading (the cache is full or the file
+    /// is all in). True when the download has been slow for the whole window.
+    pub(crate) fn sample(&mut self, now: f64, end: f64, ahead: f64, downloading: bool) -> bool {
+        if !downloading || ahead >= ENOUGH_AHEAD_SECS {
+            self.start = None;
+            return false;
+        }
+        let Some((t0, e0)) = self.start.filter(|&(_, e0)| end >= e0) else {
+            // The first sample, or the cache now ends earlier (a seek elsewhere): a new window.
+            self.start = Some((now, end));
+            return false;
+        };
+        let elapsed = now - t0;
+        if elapsed < SLOW_WINDOW_SECS {
+            return false;
+        }
+        let slow = (end - e0) / elapsed < SLOW_RATE;
+        self.start = if slow { None } else { Some((now, end)) };
+        slow
     }
 }
 
@@ -578,16 +707,19 @@ impl Mpv {
                     if stale() {
                         continue;
                     }
-                    let p = resolver.playable(&url, quality, &stale);
+                    let mut p = resolver.playable(&url, quality, &stale);
                     if stale() {
                         continue;
                     }
+                    p.options.extend(audio_picture(&url, quality));
                     let secs = if paused { PRELOAD_SECS } else { FULL_CACHE_SECS };
+                    tickets.set_subs(ticket, std::mem::take(&mut p.subs));
                     tickets.sent.store(ticket, Ordering::SeqCst);
                     for c in [
                         json!(["set_property", "pause", paused]),
                         json!(["set_property", "cache-secs", secs]),
                         json!(["set_property", "ytdl-format", quality.ytdl_format()]),
+                        json!(["set_property", QUALITY_PROPERTY, quality.key()]),
                         json!(["loadfile", p.file, "replace", -1, p.options.join(",")]),
                     ] {
                         request(conn, reader, c)?;
@@ -604,10 +736,14 @@ impl Mpv {
                     if stale() {
                         continue;
                     }
+                    p.options.extend(audio_picture(&url, quality));
                     request(conn, reader, json!(["set_property", "ytdl-format", quality.ytdl_format()]))?;
+                    request(conn, reader, json!(["set_property", QUALITY_PROPERTY, quality.key()]))?;
                     if let Some(pos) = pos.filter(|_| !live) {
                         p.options.push(format!("start={pos:.1}"));
                     }
+                    // The reloaded file starts without the old one's subtitle tracks.
+                    tickets.set_subs(ticket, std::mem::take(&mut p.subs));
                     tickets.sent.store(ticket, Ordering::SeqCst);
                     request(conn, reader, json!(["loadfile", p.file, "replace", -1, p.options.join(",")]))?;
                 }
@@ -625,6 +761,7 @@ impl Mpv {
     /// frame (`Playing`) and buffers only a few seconds until `resume`.
     pub fn load(&self, url: &str, quality: Quality, paused: bool) {
         let ticket = self.tickets.next();
+        self.tickets.watching.store(!paused, Ordering::SeqCst);
         // Fails only when the command thread ended, i.e. mpv is gone and the event thread says so.
         let _ = self.cmds.send(Cmd::Load { ticket, url: url.into(), quality, paused });
     }
@@ -648,6 +785,7 @@ impl Mpv {
 
     /// Plays a preloaded file, with the full cache again.
     pub fn resume(&self) {
+        self.tickets.watching.store(true, Ordering::SeqCst);
         self.run(vec![json!(["set_property", "cache-secs", FULL_CACHE_SECS]), json!(["set_property", "pause", false])]);
     }
 
@@ -659,6 +797,7 @@ impl Mpv {
     /// Stops playback and leaves mpv idle, ready for the next file. Drops any load not sent yet.
     pub fn stop(&self) {
         self.tickets.next();
+        self.tickets.watching.store(false, Ordering::SeqCst);
         self.run(vec![json!(["stop"])]);
     }
 
@@ -666,15 +805,59 @@ impl Mpv {
         let mut conn = connect_waiting(ipc)?;
         send(&mut conn, json!({ "command": ["observe_property", 1, "fullscreen"] }))?;
         send(&mut conn, json!({ "command": ["observe_property", 2, "pause"] }))?;
+        send(&mut conn, json!({ "command": ["observe_property", 3, "volume"] }))?;
+        // For `SlowCheck`: the read-ahead, and the length (none for a live stream, which can only read as
+        // fast as it is broadcast).
+        send(&mut conn, json!({ "command": ["observe_property", 4, "demuxer-cache-state"] }))?;
+        send(&mut conn, json!({ "command": ["observe_property", 5, "duration"] }))?;
         send(&mut conn, json!({ "command": ["request_log_messages", "error"] }))?;
+        // For `sub-add`, written between reads on this thread (their replies have no "event" and are skipped).
+        let mut writer = conn.try_clone()?;
         let mut log = Vec::new();
         // The ticket of the file mpv is on (0: one given on the command line).
         let mut file = 0;
+        let mut slow = SlowCheck::default();
+        // The slow check runs from the file's first frame until it reports once; only for files with a length.
+        let mut armed = false;
+        let mut reported = false;
+        let mut has_length = false;
+        let clock = Instant::now();
         for line in BufReader::new(conn).lines() {
             let Ok(v) = serde_json::from_str::<Value>(&line?) else { continue };
             // mpv runs commands in order, so a file that starts is the one the last `loadfile` sent.
             if v["event"] == "start-file" {
                 file = tickets.sent.load(Ordering::SeqCst);
+                armed = false;
+                reported = false;
+                slow.reset();
+            }
+            match v["event"].as_str() {
+                Some("playback-restart") if !armed && !reported => {
+                    armed = tickets.wanted(file);
+                    slow.reset();
+                }
+                Some("seek") => slow.reset(),
+                Some("property-change") if v["name"] == "duration" => has_length = v["data"].as_f64().is_some(),
+                Some("property-change") if v["name"] == "demuxer-cache-state" && armed && has_length => {
+                    let s = &v["data"];
+                    let watching = tickets.watching.load(Ordering::SeqCst) && tickets.wanted(file);
+                    let downloading = !s["idle"].as_bool().unwrap_or(true) && !s["eof"].as_bool().unwrap_or(false);
+                    if let (true, Some(end), Some(ahead)) = (watching, s["cache-end"].as_f64(), s["cache-duration"].as_f64()) {
+                        if slow.sample(clock.elapsed().as_secs_f64(), end, ahead, downloading) {
+                            armed = false;
+                            reported = true;
+                            on_event(MpvEvent::Slow);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            // The subtitle tracks come once the file plays, so they never delay its first frame, and load in
+            // the background (`sub_add_line`). "auto" lists a track without turning it on.
+            if v["event"] == "playback-restart" && tickets.wanted(file) {
+                for s in tickets.take_subs(file) {
+                    writer.write_all(sub_add_line(&s).as_bytes())?;
+                }
             }
             match event(&v, &mut log) {
                 // A file the app no longer wants: a preload replaced by a click, or one before a stop.
@@ -700,6 +883,13 @@ impl Mpv {
         let _ = self.cmds.send(Cmd::Reload { ticket, url: url.into(), quality });
     }
 
+    /// After `MpvEvent::Slow`: drops what was resolved for `url` and reloads it at the same position, so
+    /// yt-dlp hands out a fresh stream link.
+    pub fn refetch(&self, url: &str, quality: Quality) {
+        #[cfg(feature = "http")]
+        crate::youtube_play::forget(url);
+        self.set_quality(url, quality);
+    }
 }
 
 impl Drop for Mpv {
@@ -715,6 +905,52 @@ impl Drop for Mpv {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slow_downloads_are_caught_and_fast_ones_are_not() {
+        // Fetching 1 s of media per second with 3 s read ahead: slow once the window has passed, once.
+        let mut c = SlowCheck::default();
+        let caught: Vec<bool> = (0..=12).map(|t| c.sample(t as f64, 3.0 + t as f64, 3.0, true)).collect();
+        assert_eq!(caught.iter().filter(|&&s| s).count(), 1);
+        assert!(caught[10]);
+        // Three times faster than it plays: never.
+        let mut c = SlowCheck::default();
+        assert!((0..=30).all(|t| !c.sample(t as f64, 3.0 * t as f64, 2.0 * t as f64 % 29.0, true)));
+        // Slow, but mpv stopped reading (cache full, file all in) or enough is read ahead: never.
+        let mut c = SlowCheck::default();
+        assert!((0..=30).all(|t| !c.sample(t as f64, t as f64, 3.0, false)));
+        let mut c = SlowCheck::default();
+        assert!((0..=30).all(|t| !c.sample(t as f64, t as f64, 45.0, true)));
+        // A seek back (the cache now ends earlier) starts a new window.
+        let mut c = SlowCheck::default();
+        assert!(!c.sample(0.0, 100.0, 3.0, true));
+        assert!(!c.sample(9.0, 109.0, 3.0, true));
+        assert!(!c.sample(10.0, 20.0, 3.0, true));
+        assert!(!c.sample(19.0, 29.0, 3.0, true));
+        assert!(c.sample(20.0, 30.0, 3.0, true));
+    }
+
+    #[test]
+    fn sub_add_is_a_quoted_async_line() {
+        let s = crate::youtube_play::Subtitle { url: "https://x/t?a=1&b=2".into(), title: "Say \"hi\" \\ (auto)\n".into(), lang: "en".into() };
+        assert_eq!(sub_add_line(&s), "async sub-add \"https://x/t?a=1&b=2\" auto \"Say \\\"hi\\\" \\\\ (auto)\" \"en\"\n");
+    }
+
+    #[test]
+    fn subtitles_go_only_to_their_own_load() {
+        let sub = |lang: &str| crate::youtube_play::Subtitle { url: format!("{lang}.vtt"), title: lang.into(), lang: lang.into() };
+        let t = Tickets::default();
+        t.set_subs(3, vec![sub("en")]);
+        // Another load's first frame (a preload replaced by a click) neither gets nor spends them.
+        assert!(t.take_subs(2).is_empty());
+        assert_eq!(t.take_subs(3), vec![sub("en")]);
+        // Once: a seek's `playback-restart` adds nothing again.
+        assert!(t.take_subs(3).is_empty());
+        // A newer load replaces what an older one left.
+        t.set_subs(4, vec![sub("de")]);
+        t.set_subs(5, vec![]);
+        assert!(t.take_subs(4).is_empty());
+    }
 
     #[test]
     fn quality_keys_round_trip() {
@@ -756,11 +992,14 @@ mod tests {
 
     #[test]
     fn args_embed_or_open_a_window() {
-        let mut opts = MpvOptions { mpv: "mpv".into(), wid: Some(42), cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None };
+        let mut opts = MpvOptions { mpv: "mpv".into(), wid: Some(42), cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None, volume: 100 };
         let a = mpv_args(&opts, Some("https://www.youtube.com/watch?v=x"), Quality::P1080, "pipe");
         assert!(a.contains(&"--wid=42".to_string()));
         assert!(a.contains(&"--no-window-dragging".to_string()));
         assert!(a.contains(&"--demuxer-max-bytes=64MiB".to_string()));
+        // Embedded, the window stays for files without a picture; the last volume carries over.
+        assert!(a.contains(&"--force-window=yes".to_string()));
+        assert!(a.contains(&"--volume=100".to_string()));
         assert_eq!(a[a.len() - 2..], ["--".to_string(), "https://www.youtube.com/watch?v=x".to_string()]);
         opts.wid = None;
         let a = mpv_args(&opts, None, Quality::Best, "pipe");
@@ -785,7 +1024,7 @@ mod tests {
     fn ytdl_hook_leaves_resolved_streams_alone() {
         // Quoted as `%length%`: unquoted, the `%`, `[` and `|` would fail the whole option.
         let video = "--script-opts=ytdl_hook-try_ytdl_first=yes,ytdl_hook-exclude=%32%%.m3u8|^[^/]*%.googlevideo%.com/";
-        let opts = MpvOptions { mpv: "mpv".into(), wid: None, cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None };
+        let opts = MpvOptions { mpv: "mpv".into(), wid: None, cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None, volume: 100 };
         assert!(mpv_args(&opts, None, Quality::Best, "pipe").contains(&video.to_string()));
         let music = "--script-opts=ytdl_hook-try_ytdl_first=yes,ytdl_hook-exclude=%25%^[^/]*%.googlevideo%.com/";
         assert!(crate::audio::audio_args("pipe", 50).contains(&music.to_string()));
@@ -811,15 +1050,34 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), INCLUDED_CONF);
         std::fs::remove_dir_all(&dir).unwrap();
         let include = include_arg().expect("options file written to the temp folder");
-        let opts = MpvOptions { mpv: "mpv".into(), wid: None, cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None };
+        let opts = MpvOptions { mpv: "mpv".into(), wid: None, cache_mb: 64, cache_dir: None, back_mb: 0, config_dir: None, volume: 100 };
         assert!(mpv_args(&opts, None, Quality::Best, "pipe").contains(&include));
         assert!(crate::audio::audio_args("pipe", 50).contains(&include));
+    }
+
+    #[test]
+    fn audio_only_gets_a_picture() {
+        let yt = "https://www.youtube.com/watch?v=abc_DEF-123";
+        assert!(audio_picture(yt, Quality::P720).is_empty());
+        assert_eq!(audio_picture(yt, Quality::Audio), vec!["cover-art-files=%48%https://i.ytimg.com/vi/abc_DEF-123/hqdefault.jpg".to_string()]);
+        let twitch = audio_picture("https://www.twitch.tv/someone", Quality::Audio);
+        assert!(twitch[0].starts_with("lavfi-complex=%") && twitch[0].contains("showwaves") && twitch[0].contains("[ao]"));
     }
 
     #[test]
     fn events() {
         let mut log = Vec::new();
         assert_eq!(parse_event(r#"{"event":"playback-restart"}"#, &mut log), Some(MpvEvent::Playing));
+        assert_eq!(
+            parse_event(r#"{"event":"property-change","id":3,"name":"volume","data":45.0}"#, &mut log),
+            Some(MpvEvent::Volume(45.0))
+        );
+        assert_eq!(
+            parse_event(r#"{"event":"client-message","args":["daily-wisp-quality","720"]}"#, &mut log),
+            Some(MpvEvent::Quality(Quality::P720))
+        );
+        assert_eq!(parse_event(r#"{"event":"client-message","args":["daily-wisp-quality","4k"]}"#, &mut log), None);
+        assert_eq!(parse_event(r#"{"event":"client-message","args":["other","720"]}"#, &mut log), None);
         assert_eq!(
             parse_event(r#"{"event":"property-change","id":1,"name":"fullscreen","data":true}"#, &mut log),
             Some(MpvEvent::Fullscreen(true))

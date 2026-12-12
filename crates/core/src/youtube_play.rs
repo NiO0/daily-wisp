@@ -22,6 +22,61 @@ pub struct Streams {
     pub id: String,
     pub title: String,
     pub chapters: Vec<Chapter>,
+    /// Subtitle tracks, added to mpv once the video plays (`subtitles`).
+    pub subtitles: Vec<Subtitle>,
+}
+
+/// A subtitle track YouTube offers for a video, for mpv's `sub-add`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Subtitle {
+    /// A WebVTT file.
+    pub url: String,
+    /// What the menu shows, e.g. "English" or "English (auto)".
+    pub title: String,
+    /// Language code, e.g. "en" or "pt-BR".
+    pub lang: String,
+}
+
+/// The automatic-captions key worth offering: the captions in the video's own language. yt-dlp marks
+/// them `<lang>-orig`; without that mark the video's `language`, then English. The ~150 other keys are
+/// machine translations of these, too many for a menu.
+fn original_captions(info: &Value) -> Option<&str> {
+    let auto = info["automatic_captions"].as_object()?;
+    let lang = text(info, "language");
+    auto.keys()
+        .find(|k| k.ends_with("-orig"))
+        .or_else(|| auto.keys().find(|k| !lang.is_empty() && *k == lang))
+        .or_else(|| auto.keys().find(|k| *k == "en"))
+        .map(String::as_str)
+}
+
+/// The WebVTT entry (mpv reads it, and YouTube serves it for every language) of one language's formats.
+fn vtt(formats: &Value) -> Option<&Value> {
+    formats.as_array()?.iter().find(|f| text(f, "ext") == "vtt" && !text(f, "url").is_empty())
+}
+
+/// The subtitles to list for a video: every language the uploader added, then the automatic captions in
+/// the video's own language (`original_captions`). Languages without WebVTT, and the live chat replay
+/// yt-dlp lists among them, are left out.
+pub fn subtitles(info: &Value) -> Vec<Subtitle> {
+    let mut list = Vec::new();
+    for (lang, formats) in info["subtitles"].as_object().into_iter().flatten() {
+        if let Some(f) = vtt(formats).filter(|_| lang != "live_chat") {
+            let name = text(f, "name");
+            let title = if name.is_empty() { lang.clone() } else { name.to_string() };
+            list.push(Subtitle { url: text(f, "url").into(), title, lang: lang.clone() });
+        }
+    }
+    if let Some(key) = original_captions(info) {
+        if let Some(f) = vtt(&info["automatic_captions"][key]) {
+            let lang = key.strip_suffix("-orig").unwrap_or(key);
+            // yt-dlp names them "English (Original)": the language is what matters in a menu.
+            let name = text(f, "name").trim_end_matches(" (Original)");
+            let name = if name.is_empty() { lang } else { name };
+            list.push(Subtitle { url: text(f, "url").into(), title: format!("{name} (auto)"), lang: lang.into() });
+        }
+    }
+    list
 }
 
 /// One of a video's timeline chapters (the uploader's, or the timestamps in its description: yt-dlp
@@ -162,8 +217,24 @@ pub fn video_id(url: &str) -> Option<&str> {
     (!id.is_empty()).then_some(id)
 }
 
-/// The parts of yt-dlp's answer that `pick` and `chapters` read: about 1 MB becomes a few KB per kept video.
+/// The parts of yt-dlp's answer that `pick`, `chapters` and `subtitles` read: about 1 MB becomes a few KB per
+/// kept video. Of the subtitles only the WebVTT entries stay, and of the automatic captions only the original
+/// language's.
 fn trim(info: &Value) -> Value {
+    let only_vtt = |formats: &Value| -> Value {
+        vtt(formats).map(|f| serde_json::json!([{ "ext": "vtt", "url": f["url"], "name": f["name"] }])).unwrap_or(serde_json::json!([]))
+    };
+    let subtitles: serde_json::Map<String, Value> = info["subtitles"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(lang, _)| *lang != "live_chat")
+        .map(|(lang, formats)| (lang.clone(), only_vtt(formats)))
+        .collect();
+    let captions: serde_json::Map<String, Value> = original_captions(info)
+        .map(|key| (key.to_string(), only_vtt(&info["automatic_captions"][key])))
+        .into_iter()
+        .collect();
     const KEYS: [&str; 10] = ["url", "protocol", "has_drm", "vcodec", "acodec", "height", "fps", "tbr", "abr", "language_preference"];
     let formats: Vec<Value> = info["formats"]
         .as_array()
@@ -176,6 +247,7 @@ fn trim(info: &Value) -> Value {
         .unwrap_or_default();
     serde_json::json!({
         "id": info["id"], "title": info["title"], "is_live": info["is_live"], "chapters": info["chapters"], "formats": formats,
+        "language": info["language"], "subtitles": subtitles, "automatic_captions": captions,
     })
 }
 
@@ -284,7 +356,7 @@ fn streams(http: &crate::http::HttpFetcher, info: &Value, quality: Quality) -> R
         (fin(main), a.join().ok().flatten())
     });
     let (id, title) = (text(info, "id").to_string(), text(info, "title").to_string());
-    Ok(Streams { main, audio, id, title, chapters: chapters(info) })
+    Ok(Streams { main, audio, id, title, chapters: chapters(info), subtitles: subtitles(info) })
 }
 
 /// Resolves a YouTube link: one yt-dlp call, then each chosen stream's redirect, in parallel; at once
@@ -487,6 +559,40 @@ mod tests {
         let t = trim(&info());
         assert_eq!(pick(&t, Quality::P720), pick(&info(), Quality::P720));
         assert_eq!(t["formats"].as_array().unwrap().len(), info()["formats"].as_array().unwrap().len() - 1);
+    }
+
+    #[test]
+    fn lists_uploaded_subtitles_and_only_the_original_captions() {
+        let f = |ext: &str, lang: &str, name: &str| json!({ "ext": ext, "url": format!("{lang}.{ext}"), "name": name });
+        let info = json!({ "language": "en", "formats": [],
+            "subtitles": {
+                "de-DE": [f("json3", "de-DE", "German"), f("vtt", "de-DE", "German")],
+                "en": [f("srv3", "en", "English"), f("vtt", "en", "English")],
+                "ja": [f("srv3", "ja", "Japanese")], // no WebVTT
+                "live_chat": [f("vtt", "live_chat", "")],
+            },
+            "automatic_captions": {
+                "af": [f("vtt", "af", "Afrikaans")],
+                "en-orig": [f("vtt", "en-orig", "English (Original)")],
+                "en": [f("vtt", "en", "English")],
+            },
+        });
+        let sub = |url: &str, title: &str, lang: &str| Subtitle { url: url.into(), title: title.into(), lang: lang.into() };
+        let want = vec![sub("de-DE.vtt", "German", "de-DE"), sub("en.vtt", "English", "en"), sub("en-orig.vtt", "English (auto)", "en")];
+        assert_eq!(subtitles(&info), want);
+        // The cached answer keeps exactly what's needed for the same list.
+        let t = trim(&info);
+        assert_eq!(subtitles(&t), want);
+        assert_eq!(t["automatic_captions"].as_object().unwrap().len(), 1);
+        // Without an `-orig` key: the video's language, then English; nothing when neither exists.
+        let auto = |keys: &[&str], language: &str| {
+            let map: serde_json::Map<String, Value> = keys.iter().map(|k| (k.to_string(), json!([f("vtt", k, "")]))).collect();
+            subtitles(&json!({ "language": language, "automatic_captions": map }))
+        };
+        assert_eq!(auto(&["fr", "es", "en"], "es"), vec![sub("es.vtt", "es (auto)", "es")]);
+        assert_eq!(auto(&["fr", "en"], ""), vec![sub("en.vtt", "en (auto)", "en")]);
+        assert!(auto(&["fr", "de"], "").is_empty());
+        assert!(subtitles(&json!({})).is_empty());
     }
 
     #[test]

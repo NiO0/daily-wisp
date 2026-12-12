@@ -51,6 +51,7 @@ mod groceries_view;
 mod import_view;
 mod job;
 mod media_session;
+mod mpv_skin;
 mod music_view;
 mod onboarding_view;
 mod player_setup;

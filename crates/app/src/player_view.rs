@@ -27,6 +27,9 @@ use crate::{MainWindow, Player, YtFeed};
 const HOVER_DELAY: Duration = Duration::from_millis(350);
 /// Settings keys: the default quality, and an mpv path for installs the search does not find.
 const QUALITY_KEY: &str = "player_quality";
+/// The video volume the user last set (0-100), kept across videos and app starts. The music player keeps its
+/// own (music.volume).
+const VOLUME_KEY: &str = "player_volume";
 pub(crate) const MPV_PATH_KEY: &str = "mpv_path";
 
 // Player.state
@@ -43,6 +46,11 @@ const EV_FULLSCREEN_OFF: i32 = 4;
 const EV_EXITED: i32 = 5;
 const EV_PAUSED: i32 = 6;
 const EV_RESUMED: i32 = 7;
+const EV_VOLUME: i32 = 8;
+const EV_QUALITY: i32 = 9;
+const EV_SLOW: i32 = 10;
+/// Fresh links fetched per video when YouTube serves one at a crawl; past that the connection itself is slow.
+const MAX_REFETCHES: u32 = 2;
 
 type Rect = (f32, f32, f32, f32);
 
@@ -98,10 +106,15 @@ pub struct PlayerView {
     rect: Rc<Cell<Option<Rect>>>,
     /// mpv paused the open video (its own button or the Windows media session).
     paused: bool,
+    /// The volume the user last set (`VOLUME_KEY`), given to each mpv the view starts.
+    volume: u32,
+    /// Fresh links fetched for the open video after slow downloads (`MAX_REFETCHES`).
+    refetches: u32,
 }
 
 pub fn install(ui: &MainWindow, store: Rc<Store>) -> Rc<RefCell<PlayerView>> {
     let quality = saved_quality(&store).unwrap_or(Quality::P1080);
+    let volume = store.setting(VOLUME_KEY).ok().flatten().and_then(|v| v.parse::<u32>().ok()).unwrap_or(100).min(100);
     let g = ui.global::<Player>();
     let labels: Vec<SharedString> = Quality::ALL.iter().map(|q| q.label().into()).collect();
     g.set_qualities(ModelRc::from(Rc::new(VecModel::from(labels))));
@@ -126,6 +139,8 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Rc<RefCell<PlayerView>> {
             prefetch_later: Vec::new(),
             rect: rect.clone(),
             paused: false,
+            volume,
+            refetches: 0,
         })
     });
 
@@ -248,14 +263,6 @@ fn free_bytes(dir: &std::path::Path) -> Option<u64> {
     (ok != 0).then_some(free)
 }
 
-/// The player skin (ModernZ controls, crates/app/mpv): the `mpv` folder next to the exe in a
-/// shipped copy, else the source tree's for builds run from target/. None plays with mpv's own controls.
-fn skin_dir() -> Option<PathBuf> {
-    let next_to_exe = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.join("mpv")));
-    let source_tree = Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("mpv"));
-    [next_to_exe, source_tree].into_iter().flatten().find(|d| d.join("scripts").join("modernz.lua").is_file())
-}
-
 /// The skin's colors (ModernZ options) for the platform of `url`: the accent.youtube.onDark /
 /// accent.twitch.onDark tokens (the seek bar sits on dark video) with the plain accent for the handle, over
 /// a near-black tinted the same way. The warm defaults in script-opts/modernz.conf are never seen while playing.
@@ -288,6 +295,7 @@ impl PlayerView {
         g.set_quality(index(self.quality));
         g.set_follow_state(i32::from(self.can_follow(&req)));
         self.current = Some(req);
+        self.refetches = 0;
         self.hovered = None;
         self.start();
     }
@@ -398,7 +406,8 @@ impl PlayerView {
         let wid = self.surface.as_ref().map(VideoSurface::id);
         // The small cache to start with; `cache_size` sets the real one before each video.
         let (cache_mb, back_mb) = (CacheSize::SMALL.forward_mb, CacheSize::SMALL.back_mb);
-        let opts = MpvOptions { mpv: path, wid, cache_mb, cache_dir, back_mb, config_dir: skin_dir() };
+        let volume = self.volume;
+        let opts = MpvOptions { mpv: path, wid, cache_mb, cache_dir, back_mb, config_dir: crate::mpv_skin::dir(), volume };
         let weak = self.ui.clone();
         let generation = self.generation;
         let on_event = move |e: MpvEvent| {
@@ -410,6 +419,9 @@ impl PlayerView {
                 MpvEvent::Exited => (EV_EXITED, String::new()),
                 MpvEvent::Paused(true) => (EV_PAUSED, String::new()),
                 MpvEvent::Paused(false) => (EV_RESUMED, String::new()),
+                MpvEvent::Volume(v) => (EV_VOLUME, v.round().to_string()),
+                MpvEvent::Quality(q) => (EV_QUALITY, q.key().to_string()),
+                MpvEvent::Slow => (EV_SLOW, String::new()),
             };
             let weak = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
@@ -485,6 +497,36 @@ impl PlayerView {
                     youtube_play::forget(&l.url);
                 }
                 self.fail(text)
+            }
+            // Saved when it changes, so the next mpv (another video after this one was freed, or the next app
+            // start) begins at the same level. mpv itself keeps it from one video to the next.
+            EV_VOLUME => {
+                if let Ok(v) = text.parse::<u32>() {
+                    let v = v.min(100);
+                    if v != self.volume {
+                        self.volume = v;
+                        let _ = self.store.set_setting(VOLUME_KEY, &v.to_string());
+                    }
+                }
+            }
+            // The right-click menu's Quality items: the same as the app's quality menu, so it also becomes the
+            // default for later videos.
+            EV_QUALITY if self.state == PLAYING || self.state == RESOLVING => {
+                if let Some(q) = Quality::from_key(&text).filter(|&q| q != self.quality) {
+                    self.set_quality(q, true);
+                }
+            }
+            // YouTube serves some stream links at a crawl and others at full speed; a fresh link from yt-dlp,
+            // reloaded at the same position, usually plays at full speed (core `SlowCheck`). Twitch and other
+            // links are left alone.
+            EV_SLOW if self.state == PLAYING && self.refetches < MAX_REFETCHES => {
+                if let (Some(mpv), Some(req)) = (&self.mpv, &self.current) {
+                    if youtube_play::is_video(&req.url) {
+                        self.refetches += 1;
+                        eprintln!("YouTube stream downloads slowly, fetching a fresh link ({}/{MAX_REFETCHES})", self.refetches);
+                        mpv.refetch(&req.url, self.quality);
+                    }
+                }
             }
             EV_FULLSCREEN_ON => self.set_fullscreen(true),
             EV_FULLSCREEN_OFF => self.set_fullscreen(false),
