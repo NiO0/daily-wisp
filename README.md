@@ -69,7 +69,7 @@ Measured against mpv.exe (13 Dec 2026, 1080p YouTube):
 The costs:
 
 - A crash inside mpv takes the app with it.
-- The download is about 120 MB larger.
+- The download is about 46 MB larger (56 MB against 10 MB for Lite; 120 MB more unpacked).
 - libmpv is GPL code.
 
 Its YouTube search uses [RustyPipe](https://crates.io/crates/rustypipe) (YouTube's own API on one shared client and a small Tokio runtime) instead of a yt-dlp process per search:
