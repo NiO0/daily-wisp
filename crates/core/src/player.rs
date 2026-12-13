@@ -319,6 +319,12 @@ fn event(v: &Value, log: &mut Vec<String>) -> Option<MpvEvent> {
     }
 }
 
+/// What plays: the app's own `libmpv-2.dll` when it ships one (no mpv install needed), else mpv.exe
+/// (`find_mpv`). None when there is neither.
+pub fn find_player(configured: Option<&str>) -> Option<PathBuf> {
+    crate::libmpv::find().or_else(|| find_mpv(configured))
+}
+
 /// The mpv executable: the configured path, then PATH, then the usual Windows install folders.
 pub fn find_mpv(configured: Option<&str>) -> Option<PathBuf> {
     if let Some(p) = configured.map(PathBuf::from).filter(|p| p.is_file()) {
@@ -399,7 +405,7 @@ pub(crate) fn connect_waiting(ipc: &str) -> io::Result<Conn> {
         match connect(ipc) {
             Ok(c) => return Ok(c),
             Err(e) if started.elapsed() > CONNECT_TIMEOUT => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_millis(50)),
+            Err(_) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
 }
@@ -644,10 +650,124 @@ enum Cmd {
     Reload { ticket: u64, url: String, quality: Quality },
 }
 
+/// Where an mpv runs (the video player's and the music player's): inside the app through libmpv when the
+/// app ships `libmpv-2.dll` (`libmpv::find`), otherwise as an mpv.exe child process.
+pub(crate) enum Engine {
+    Process(Child),
+    Embedded(Arc<Core>),
+}
+
+/// An embedded core still to start: `Engine::launch` leaves that to the caller's event thread, so the
+/// app's UI never waits for it.
+pub(crate) struct PendingCore {
+    core: Arc<Core>,
+    dll: PathBuf,
+    args: Vec<String>,
+}
+
+impl PendingCore {
+    pub(crate) fn start(self) -> io::Result<()> {
+        self.core.start(&self.dll, &self.args)
+    }
+}
+
+impl Engine {
+    /// Starts mpv with `args` (a command line), as mpv.exe at `exe` or embedded.
+    pub(crate) fn launch(exe: &std::path::Path, args: Vec<String>) -> io::Result<(Engine, Option<PendingCore>)> {
+        if let Some(dll) = crate::libmpv::find() {
+            // Inside this process mpv's ytdl hook starts yt-dlp with the app's PATH.
+            if let Some(path) = crate::ytdlp::path_with_ytdlp() {
+                std::env::set_var("PATH", path);
+            }
+            let core = Arc::new(Core::default());
+            return Ok((Engine::Embedded(core.clone()), Some(PendingCore { core, dll, args })));
+        }
+        let mut cmd = Command::new(exe);
+        cmd.args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        // A yt-dlp installed while the app runs is not on its PATH yet; mpv's ytdl hook needs to find it.
+        if let Some(path) = crate::ytdlp::path_with_ytdlp() {
+            cmd.env("PATH", path);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        Ok((Engine::Process(cmd.spawn()?), None))
+    }
+
+    pub(crate) fn is_embedded(&self) -> bool {
+        matches!(self, Engine::Embedded(_))
+    }
+
+    /// The mpv.exe process, e.g. to tie its lifetime to the app's with a job object. None when mpv runs
+    /// inside the app, which already ends with it.
+    #[cfg(windows)]
+    pub(crate) fn process_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        use std::os::windows::io::AsRawHandle;
+        match self {
+            Engine::Process(child) => Some(child.as_raw_handle()),
+            Engine::Embedded(_) => None,
+        }
+    }
+
+    /// Kills mpv.exe (nothing to save, so no graceful quit: immediate, and cannot hang on a stuck mpv), or
+    /// ends the embedded core in the background.
+    pub(crate) fn end(&mut self) {
+        match self {
+            Engine::Process(child) => {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+            Engine::Embedded(core) => core.end(),
+        }
+    }
+}
+
+/// An embedded core, started and ended off the caller's thread: libmpv's start (~130 ms) and end
+/// (~100 ms) would otherwise freeze the app's UI each time.
+#[derive(Default)]
+pub(crate) struct Core {
+    /// The core once started, and whether `Mpv` was dropped meanwhile.
+    slot: std::sync::Mutex<(Option<crate::libmpv::Embedded>, bool)>,
+}
+
+impl Core {
+    /// Starts the core (on the event thread). A core whose `Mpv` is already gone is ended at once.
+    fn start(&self, dll: &std::path::Path, args: &[String]) -> io::Result<()> {
+        let core = crate::libmpv::Embedded::start(dll, args)?;
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.1 {
+            drop(slot);
+            drop(core);
+            return Err(io::Error::other("mpv was closed while it started"));
+        }
+        slot.0 = Some(core);
+        Ok(())
+    }
+
+    /// Ends the core, if it started, in the background.
+    fn end(&self) {
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        slot.1 = true;
+        if let Some(core) = slot.0.take() {
+            // Returns at once: the core ends on libmpv's own thread.
+            drop(core);
+        }
+    }
+}
+
+/// Told once the event thread is connected and listening; the command thread waits for it before its
+/// first command (closed without a message: mpv is gone). Without it, a load sent the moment mpv was up
+/// (a link already resolved) started before the event thread had connected: its `start-file` was never
+/// seen, so the file counted as one the app no longer wanted and its first frame was dropped. With libmpv
+/// this happened on the second song of a session [13 Dec 2026]; with mpv.exe it was only less likely.
+pub(crate) type EventsReady = mpsc::Receiver<()>;
+
 /// A running mpv. Dropping it kills the process.
 pub struct Mpv {
-    child: Child,
-    #[cfg(unix)]
+    engine: Engine,
     ipc: String,
     cmds: mpsc::Sender<Cmd>,
     tickets: Arc<Tickets>,
@@ -663,24 +783,22 @@ impl Mpv {
         mut on_event: impl FnMut(MpvEvent) + Send + 'static,
     ) -> io::Result<Mpv> {
         let ipc = ipc_path();
-        let mut cmd = Command::new(&opts.mpv);
-        cmd.args(mpv_args(opts, url, quality, &ipc)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        // A yt-dlp installed while the app runs is not on its PATH yet; mpv's ytdl hook needs to find it.
-        if let Some(path) = crate::ytdlp::path_with_ytdlp() {
-            cmd.env("PATH", path);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let child = cmd.spawn()?;
+        // An embedded core starts on the event thread, which then reads its events.
+        let (engine, pending) = Engine::launch(&opts.mpv, mpv_args(opts, url, quality, &ipc))?;
+        // The command thread sends nothing before the event thread listens (`EventsReady`).
+        let (ready, events_ready) = mpsc::channel::<()>();
         let tickets = Arc::new(Tickets::default());
         let path = ipc.clone();
         let t = tickets.clone();
         std::thread::Builder::new().name("mpv-events".into()).spawn(move || {
-            if let Err(e) = Self::read_events(&path, &t, &mut on_event) {
+            if let Some(pending) = pending {
+                if let Err(e) = pending.start() {
+                    on_event(MpvEvent::Failed(format!("Couldn’t start mpv: {e}")));
+                    on_event(MpvEvent::Exited);
+                    return;
+                }
+            }
+            if let Err(e) = Self::read_events(&path, &t, &mut on_event, ready) {
                 on_event(MpvEvent::Failed(format!("Lost contact with mpv: {e}")));
             }
             on_event(MpvEvent::Exited);
@@ -690,18 +808,22 @@ impl Mpv {
         let t = tickets.clone();
         std::thread::Builder::new().name("mpv-commands".into()).spawn(move || {
             // An error means mpv is gone; the event thread reports that.
-            let _ = Self::run_commands(&path, &t, rx);
+            let _ = Self::run_commands(&path, &t, rx, events_ready);
         })?;
         Ok(Mpv {
-            child,
-            #[cfg(unix)]
+            engine,
             ipc,
             cmds,
             tickets,
         })
     }
 
-    fn run_commands(ipc: &str, tickets: &Tickets, rx: mpsc::Receiver<Cmd>) -> io::Result<()> {
+    /// True when mpv runs inside the app (libmpv).
+    pub fn is_embedded(&self) -> bool {
+        self.engine.is_embedded()
+    }
+
+    fn run_commands(ipc: &str, tickets: &Tickets, rx: mpsc::Receiver<Cmd>, events_ready: EventsReady) -> io::Result<()> {
         // Connect only once there is work, so an mpv that is never used costs no extra connection.
         let mut link: Option<(Conn, BufReader<Conn>)> = None;
         let mut resolver = Resolver::default();
@@ -709,6 +831,9 @@ impl Mpv {
             let (conn, reader) = match &mut link {
                 Some(l) => l,
                 None => {
+                    if events_ready.recv().is_err() {
+                        return Ok(());
+                    }
                     let mut conn = connect_waiting(ipc)?;
                     let reader = BufReader::new(conn.try_clone()?);
                     // Events go to the event connection; here they would only pile up unread.
@@ -821,6 +946,27 @@ impl Mpv {
         self.run(vec![json!(["set_property", "pause", paused])]);
     }
 
+    /// For a window nobody can see: mpv decodes only keyframes and so draws almost nothing, while the sound
+    /// plays on; `on` decodes every frame again. Measured on a 1080p YouTube video [13 Dec 2026, mpv 0.42]:
+    /// CPU 8-10% → 2.6%, GPU 6-8% → 0, and the picture is back at once, clean. Turning the video track off
+    /// (`vid=no`) saved the last 2.6% too, but taking it back made mpv fetch the video again and seek to
+    /// line it up: about 1 s without a picture, then picture and sound stopped for half a second.
+    pub fn set_video(&self, on: bool) {
+        self.run(vec![json!(["set_property", "vd-lavc-skipframe", if on { "default" } else { "nonkey" }])]);
+    }
+
+    /// The IPC pipe or socket, for probes that open a connection of their own.
+    #[doc(hidden)]
+    pub fn ipc_path(&self) -> &str {
+        &self.ipc
+    }
+
+    /// Runs raw IPC commands, for probes and experiments.
+    #[doc(hidden)]
+    pub fn run_raw(&self, commands: Vec<Value>) {
+        self.run(commands);
+    }
+
     /// Stops playback and leaves mpv idle, ready for the next file. Drops any load not sent yet.
     pub fn stop(&self) {
         self.tickets.next();
@@ -828,7 +974,12 @@ impl Mpv {
         self.run(vec![json!(["stop"])]);
     }
 
-    fn read_events(ipc: &str, tickets: &Tickets, on_event: &mut impl FnMut(MpvEvent)) -> io::Result<()> {
+    fn read_events(
+        ipc: &str,
+        tickets: &Tickets,
+        on_event: &mut impl FnMut(MpvEvent),
+        ready: mpsc::Sender<()>,
+    ) -> io::Result<()> {
         let mut conn = connect_waiting(ipc)?;
         send(&mut conn, json!({ "command": ["observe_property", 1, "fullscreen"] }))?;
         send(&mut conn, json!({ "command": ["observe_property", 2, "pause"] }))?;
@@ -838,6 +989,7 @@ impl Mpv {
         send(&mut conn, json!({ "command": ["observe_property", 4, "demuxer-cache-state"] }))?;
         send(&mut conn, json!({ "command": ["observe_property", 5, "duration"] }))?;
         send(&mut conn, json!({ "command": ["request_log_messages", "error"] }))?;
+        let _ = ready.send(());
         // For `sub-add`, written between reads on this thread (their replies have no "event" and are skipped).
         let mut writer = conn.try_clone()?;
         let mut log = Vec::new();
@@ -896,11 +1048,11 @@ impl Mpv {
         Ok(())
     }
 
-    /// mpv's process handle, e.g. to tie its lifetime to the app's with a job object.
+    /// mpv's process handle, e.g. to tie its lifetime to the app's with a job object. None when mpv runs
+    /// inside the app, which already ends with it.
     #[cfg(windows)]
-    pub fn process_handle(&self) -> std::os::windows::io::RawHandle {
-        use std::os::windows::io::AsRawHandle;
-        self.child.as_raw_handle()
+    pub fn process_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        self.engine.process_handle()
     }
 
     /// Reloads `url` (the file playing) at another quality, keeping the position of a video (live streams
@@ -921,9 +1073,7 @@ impl Mpv {
 
 impl Drop for Mpv {
     fn drop(&mut self) {
-        // Nothing to save, so no graceful quit: kill is immediate and cannot hang on a stuck mpv.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.engine.end();
         #[cfg(unix)]
         let _ = std::fs::remove_file(&self.ipc);
     }

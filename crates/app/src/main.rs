@@ -265,13 +265,13 @@ fn update_ytdlp(store: &Store) {
 }
 
 /// The media edition: YouTube, Twitch and Music only, with RustyPipe search. `--media`, or an exe whose
-/// name ends in `-media` (a copy named daily-wisp-media.exe).
+/// name ends in `-media` (a copy named daily-wisp-media.exe) or `-media-lite` (the release without libmpv).
 fn media_edition() -> bool {
     std::env::args().any(|a| a == "--media")
         || std::env::current_exe()
             .ok()
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()))
-            .is_some_and(|s| s.ends_with("-media"))
+            .is_some_and(|s| s.ends_with("-media") || s.ends_with("-media-lite"))
 }
 
 /// `--search-backend ytdlp|rustypipe` picks the YouTube search path; otherwise the media edition uses RustyPipe.

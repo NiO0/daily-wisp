@@ -29,7 +29,7 @@ A lightweight native desktop app that combines a creator feed (YouTube and Twitc
 
 - Windows 10/11 (x64)
 - [Rust](https://rustup.rs) stable (MSVC toolchain)
-- **mpv** and **yt-dlp** at runtime. The app checks for both and offers to install them.
+- **yt-dlp** at runtime, and **mpv** unless the app ships libmpv (below). The app checks for what it needs and offers to install it.
 
 ## Build and run
 
@@ -47,6 +47,30 @@ cargo run -p daily-wisp -- --media
 ```
 
 Or copy the exe as `daily-wisp-media.exe`: any exe whose name ends in `-media` starts as the media edition.
+
+### Releases: built-in mpv or lite
+
+The app plays through **libmpv** (`libmpv-2.dll`, from [shinchiro's mpv builds](https://github.com/shinchiro/mpv-winbuild-cmake/releases), the `mpv-dev-x86_64` archive) when the DLL sits next to its exe. mpv then runs inside the app, for videos and music, and only yt-dlp needs installing. Without the DLL it starts mpv.exe as before. Each release has three zips:
+
+| Zip | Contents | Plays with |
+|---|---|---|
+| Daily Wisp | `daily-wisp.exe` + `libmpv-2.dll` | built-in mpv |
+| Daily Wisp Media | `daily-wisp-media.exe` + `libmpv-2.dll` | built-in mpv |
+| Daily Wisp Media Lite | `daily-wisp-media-lite.exe` | mpv.exe (the app offers to install it) |
+
+An exe whose name ends in `-lite` never loads the DLL, and one ending in `-media-lite` is the media edition. For testing, `DAILY_WISP_MPV=process` forces mpv.exe, `DAILY_WISP_LIBMPV=<path>` picks a DLL, and `DAILY_WISP_MPV_LOG=<file>` writes the built-in mpv's log.
+
+Measured against mpv.exe (13 Dec 2026, 1080p YouTube):
+
+- The first frame comes about as fast: 171 ms from start, against 187 ms.
+- Starting and stopping mpv no longer holds up the app: 1 ms to start and under 0.1 ms to stop, against 7 ms and 30 ms.
+- Memory while playing is the same, and a freed mpv gives its memory back.
+
+The costs:
+
+- A crash inside mpv takes the app with it.
+- The download is about 120 MB larger.
+- libmpv is GPL code.
 
 Its YouTube search uses [RustyPipe](https://crates.io/crates/rustypipe) (YouTube's own API on one shared client and a small Tokio runtime) instead of a yt-dlp process per search:
 

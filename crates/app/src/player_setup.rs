@@ -1,7 +1,8 @@
 //! Whether the video tools are installed, and installing them (ui/player_setup.slint), for Settings and
 //! the setup wizard: mpv plays the videos, yt-dlp finds YouTube's streams.
 //!
-//! mpv is found by `find_mpv`: the path saved with "Locate…", then PATH, then the usual install folders.
+//! mpv is found by `find_player`: the app's own libmpv-2.dll when it ships one (then nothing needs installing),
+//! else `find_mpv`: the path saved with "Locate…", then PATH, then the usual install folders.
 //! yt-dlp by `find_ytdlp`: the app's own copy, then PATH, then winget's folders. "Install" sets up
 //! whichever is missing: mpv with winget (`shinchiro.mpv`, installs to `Program Files\MPV Player`, which
 //! `find_mpv` looks in; its installer asks Windows for permission), yt-dlp by downloading its folder build
@@ -12,7 +13,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use daily_wisp_core::player::find_mpv;
+use daily_wisp_core::player::find_player;
 use daily_wisp_core::ytdlp::find_ytdlp;
 use daily_wisp_core::Store;
 use slint::{ComponentHandle, Timer, TimerMode};
@@ -44,7 +45,7 @@ fn missing_text(mpv: bool, ytdlp: bool) -> &'static str {
 fn check(ui: &MainWindow, store: &Store) -> bool {
     let g = ui.global::<PlayerSetup>();
     let configured = store.setting(MPV_PATH_KEY).ok().flatten();
-    let mpv = find_mpv(configured.as_deref());
+    let mpv = find_player(configured.as_deref());
     let ytdlp = find_ytdlp();
     g.set_need_mpv(mpv.is_none());
     match (mpv, ytdlp.is_some()) {
@@ -132,7 +133,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Timer {
             // Only what is missing, mpv first.
             let configured = store.setting(MPV_PATH_KEY).ok().flatten();
             let mut wanted = Vec::new();
-            if find_mpv(configured.as_deref()).is_none() {
+            if find_player(configured.as_deref()).is_none() {
                 wanted.push(MPV);
             }
             if find_ytdlp().is_none() {

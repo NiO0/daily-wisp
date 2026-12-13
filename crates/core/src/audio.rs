@@ -11,7 +11,7 @@
 
 use std::io::{self, BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc};
 
@@ -161,7 +161,7 @@ enum Cmd {
 
 /// A running audio mpv. Dropping it kills the process.
 pub struct Audio {
-    child: Child,
+    engine: player::Engine,
     #[cfg(unix)]
     ipc: String,
     cmds: mpsc::Sender<Cmd>,
@@ -173,23 +173,21 @@ impl Audio {
     /// `Exited` last.
     pub fn start(mpv: &Path, volume: u32, mut on_event: impl FnMut(AudioEvent) + Send + 'static) -> io::Result<Audio> {
         let ipc = player::ipc_path();
-        let mut cmd = Command::new(mpv);
-        cmd.args(audio_args(&ipc, volume)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-        // As for the video mpv: a yt-dlp installed while the app runs.
-        if let Some(path) = crate::ytdlp::path_with_ytdlp() {
-            cmd.env("PATH", path);
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let child = cmd.spawn()?;
+        // mpv.exe, or the app's own libmpv (started on the event thread, like the video player's).
+        let (engine, pending) = player::Engine::launch(mpv, audio_args(&ipc, volume))?;
+        // As in `player::Mpv`: no command before the event thread listens.
+        let (ready, events_ready) = mpsc::channel::<()>();
         let tickets = Arc::new(Tickets::default());
         let (path, t) = (ipc.clone(), tickets.clone());
         std::thread::Builder::new().name("audio-events".into()).spawn(move || {
-            if let Err(e) = Self::read_events(&path, &t, &mut on_event) {
+            if let Some(pending) = pending {
+                if let Err(e) = pending.start() {
+                    on_event(AudioEvent::Failed(format!("Couldn’t start mpv: {e}")));
+                    on_event(AudioEvent::Exited);
+                    return;
+                }
+            }
+            if let Err(e) = Self::read_events(&path, &t, &mut on_event, ready) {
                 on_event(AudioEvent::Failed(format!("Lost contact with mpv: {e}")));
             }
             on_event(AudioEvent::Exited);
@@ -197,10 +195,10 @@ impl Audio {
         let (cmds, rx) = mpsc::channel();
         let (path, t) = (ipc.clone(), tickets.clone());
         std::thread::Builder::new().name("audio-commands".into()).spawn(move || {
-            let _ = Self::run_commands(&path, &t, rx);
+            let _ = Self::run_commands(&path, &t, rx, events_ready);
         })?;
         Ok(Audio {
-            child,
+            engine,
             #[cfg(unix)]
             ipc,
             cmds,
@@ -208,7 +206,10 @@ impl Audio {
         })
     }
 
-    fn run_commands(ipc: &str, tickets: &Tickets, rx: mpsc::Receiver<Cmd>) -> io::Result<()> {
+    fn run_commands(ipc: &str, tickets: &Tickets, rx: mpsc::Receiver<Cmd>, events_ready: player::EventsReady) -> io::Result<()> {
+        if events_ready.recv().is_err() {
+            return Ok(());
+        }
         let mut conn = player::connect_waiting(ipc)?;
         let mut reader = BufReader::new(conn.try_clone()?);
         player::send(&mut conn, json!({ "command": ["disable_event", "all"] }))?;
@@ -247,11 +248,17 @@ impl Audio {
         Ok(())
     }
 
-    fn read_events(ipc: &str, tickets: &Tickets, on_event: &mut impl FnMut(AudioEvent)) -> io::Result<()> {
+    fn read_events(
+        ipc: &str,
+        tickets: &Tickets,
+        on_event: &mut impl FnMut(AudioEvent),
+        ready: mpsc::Sender<()>,
+    ) -> io::Result<()> {
         let mut conn = player::connect_waiting(ipc)?;
         for (id, name) in WATCH {
             player::send(&mut conn, json!({ "command": ["observe_property", id, name] }))?;
         }
+        let _ = ready.send(());
         let (mut last_sec, mut last_len) = (None, None);
         let mut file = 0;
         for line in BufReader::new(conn).lines() {
@@ -302,16 +309,14 @@ impl Audio {
     }
 
     #[cfg(windows)]
-    pub fn process_handle(&self) -> std::os::windows::io::RawHandle {
-        use std::os::windows::io::AsRawHandle;
-        self.child.as_raw_handle()
+    pub fn process_handle(&self) -> Option<std::os::windows::io::RawHandle> {
+        self.engine.process_handle()
     }
 }
 
 impl Drop for Audio {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.engine.end();
         #[cfg(unix)]
         let _ = std::fs::remove_file(&self.ipc);
     }

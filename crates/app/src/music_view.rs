@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use daily_wisp_core::audio::{Audio, AudioEvent};
 use daily_wisp_core::http::HttpFetcher;
-use daily_wisp_core::player::{find_mpv, Quality};
+use daily_wisp_core::player::{find_player, Quality};
 use daily_wisp_core::youtube_play::Prefetcher;
 use daily_wisp_core::Store;
 use daily_wisp_music::{self as music, Played, Station, Track};
@@ -293,7 +293,7 @@ impl View {
     fn audio(&mut self) -> Option<&Audio> {
         if self.audio.is_none() {
             let configured = self.store.setting(MPV_PATH_KEY).ok().flatten();
-            let Some(mpv) = find_mpv(configured.as_deref()) else {
+            let Some(mpv) = find_player(configured.as_deref()) else {
                 self.fail("mpv is not installed. Settings, Feeds has an Install button.");
                 return None;
             };
