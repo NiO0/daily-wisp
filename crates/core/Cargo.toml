@@ -18,8 +18,9 @@ flate2 = "1.1.11"
 zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
 
 [target.'cfg(windows)'.dependencies]
-# A cancelled yt-dlp is stopped with the processes it started (ytdlp::Job).
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+# A cancelled yt-dlp is stopped with the processes it started (ytdlp::Job), and every yt-dlp ends with the app
+# (ytdlp::end_with_app; its limit struct needs Threading).
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 default = ["http"]
