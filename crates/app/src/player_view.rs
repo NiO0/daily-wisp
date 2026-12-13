@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use daily_wisp_core::player::{find_mpv, CacheSize, Mpv, MpvEvent, MpvOptions, Quality};
+use daily_wisp_core::player::{find_player, CacheSize, Mpv, MpvEvent, MpvOptions, Quality};
 use daily_wisp_core::youtube_play::{self, Prefetcher};
 use daily_wisp_core::{Platform, Store};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -114,6 +114,8 @@ pub struct PlayerView {
     volume_timer: slint::Timer,
     /// Fresh links fetched for the open video after slow downloads (`MAX_REFETCHES`).
     refetches: u32,
+    /// mpv was told to decode only keyframes while the app is minimized (`on_minimized`).
+    video_off: bool,
 }
 
 pub fn install(ui: &MainWindow, store: Rc<Store>) -> Rc<RefCell<PlayerView>> {
@@ -146,7 +148,16 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Rc<RefCell<PlayerView>> {
             volume,
             volume_timer: slint::Timer::default(),
             refetches: 0,
+            video_off: false,
         })
+    });
+    crate::video_surface::on_minimized({
+        let weak = Rc::downgrade(&view);
+        move |minimized| {
+            if let Some(v) = weak.upgrade() {
+                v.borrow_mut().on_minimized(minimized);
+            }
+        }
     });
 
     let with = |f: fn(&mut PlayerView)| {
@@ -369,6 +380,8 @@ impl PlayerView {
     }
 
     /// Keeps an idle mpv on the feed pages and frees it elsewhere, unless a video still plays (docked).
+    /// An embedded mpv is freed too: after a YouTube video a stopped one still held ~185 MB, a freed one
+    /// gave all but ~20 MB back, and starting another costs the UI ~2 ms [measured 13 Dec 2026].
     fn on_page(&mut self, page: i32) {
         self.page = page;
         if page == 1 && !self.prefetch_later.is_empty() {
@@ -383,6 +396,19 @@ impl PlayerView {
             self.hover(None);
             self.mpv = None;
             self.loaded = None;
+        }
+    }
+
+    /// Nobody sees a minimized app, so mpv decodes only keyframes while the sound plays on (core
+    /// `Mpv::set_video`: CPU 8-10% → 2.6%, GPU 6-8% → 0); minimizing alone saved nothing.
+    fn on_minimized(&mut self, minimized: bool) {
+        let Some(mpv) = &self.mpv else { return };
+        if minimized {
+            mpv.set_video(false);
+            self.video_off = true;
+        } else if !minimized && self.video_off {
+            mpv.set_video(true);
+            self.video_off = false;
         }
     }
 
@@ -401,7 +427,8 @@ impl PlayerView {
     fn spawn(&mut self) -> Result<(), String> {
         self.ensure_surface();
         let configured = self.store.setting(MPV_PATH_KEY).ok().flatten();
-        let Some(path) = find_mpv(configured.as_deref()) else {
+        // The app's own libmpv when it ships one, else mpv.exe.
+        let Some(path) = find_player(configured.as_deref()) else {
             return Err("mpv isn’t installed. Install it in Settings (Feeds), then press Retry.".into());
         };
         self.mpv = None;

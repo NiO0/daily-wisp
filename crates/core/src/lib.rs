@@ -9,6 +9,7 @@ pub mod error;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod import;
+pub mod libmpv;
 pub mod marks;
 pub mod model;
 pub mod player;

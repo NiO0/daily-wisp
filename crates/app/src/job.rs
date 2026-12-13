@@ -15,10 +15,11 @@ pub fn tie_audio_to_app(_audio: &Audio) {}
 #[cfg(windows)]
 pub fn tie_to_app(mpv: &Mpv) {
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-    if let Some(job) = win::job() {
+    // An embedded mpv (libmpv) has no process of its own to tie.
+    if let (Some(job), Some(process)) = (win::job(), mpv.process_handle()) {
         // SAFETY: both handles are valid: the job lives until the process ends, mpv's until it is dropped.
         unsafe {
-            AssignProcessToJobObject(job, mpv.process_handle() as _);
+            AssignProcessToJobObject(job, process as _);
         }
     }
 }
@@ -27,10 +28,10 @@ pub fn tie_to_app(mpv: &Mpv) {
 #[cfg(windows)]
 pub fn tie_audio_to_app(audio: &Audio) {
     use windows_sys::Win32::System::JobObjects::AssignProcessToJobObject;
-    if let Some(job) = win::job() {
+    if let (Some(job), Some(process)) = (win::job(), audio.process_handle()) {
         // SAFETY: as in tie_to_app; the audio mpv's handle lives until it is dropped.
         unsafe {
-            AssignProcessToJobObject(job, audio.process_handle() as _);
+            AssignProcessToJobObject(job, process as _);
         }
     }
 }

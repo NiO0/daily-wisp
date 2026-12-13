@@ -13,7 +13,11 @@
 use crate::MainWindow;
 
 #[cfg(windows)]
-pub use win::VideoSurface;
+pub use win::{on_minimized, VideoSurface};
+
+/// Elsewhere the app is never told; mpv then keeps decoding video while minimized.
+#[cfg(not(windows))]
+pub fn on_minimized(_f: impl Fn(bool) + 'static) {}
 
 #[cfg(not(windows))]
 pub struct VideoSurface;
@@ -50,7 +54,8 @@ mod win {
         GetWindowLongPtrW, RegisterClassW, GWLP_WNDPROC, GW_CHILD, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
         WM_XBUTTONDOWN, WNDPROC,
         SetForegroundWindow, SetParent, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_HWNDPARENT, GWL_STYLE,
-        HWND_TOP, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, WNDCLASSW, WS_CHILD,
+        HWND_TOP, SIZE_MINIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNA, WM_SIZE,
+        WNDCLASSW, WS_CHILD,
         WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_POPUP, WS_VISIBLE,
     };
 
@@ -68,6 +73,18 @@ mod win {
     /// The app window's own window procedure, which `app_proc` hands every message on to. 0 until installed.
     static APP_PROC: AtomicIsize = AtomicIsize::new(0);
 
+    thread_local! {
+        /// The app window was minimized at its last WM_SIZE.
+        static MINIMIZED: Cell<bool> = const { Cell::new(false) };
+        static ON_MINIMIZED: std::cell::RefCell<Option<Box<dyn Fn(bool)>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Calls `f` (on the UI thread) when the app window is minimized (true) or shown again (false). Heard
+    /// once a VideoSurface exists, which installs the hook.
+    pub fn on_minimized(f: impl Fn(bool) + 'static) {
+        ON_MINIMIZED.with(|cb| *cb.borrow_mut() = Some(Box::new(f)));
+    }
+
     /// Sits in front of the app window's procedure. mpv's window, as our child, keeps the keyboard focus
     /// after the user clicks back into the app (Windows moves focus on a click only when the window
     /// procedure asks for it, and winit does not), so the search field and every other input got no keys
@@ -76,6 +93,19 @@ mod win {
     unsafe extern "system" fn app_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) && GetFocus() != hwnd {
             SetFocus(hwnd);
+        }
+        if msg == WM_SIZE {
+            let minimized = wparam as u32 == SIZE_MINIMIZED;
+            if MINIMIZED.with(|m| m.replace(minimized)) != minimized {
+                // After this message, so the listener never runs inside whatever moved the window.
+                slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                    ON_MINIMIZED.with(|f| {
+                        if let Some(f) = &*f.borrow() {
+                            f(minimized);
+                        }
+                    })
+                });
+            }
         }
         // SAFETY: APP_PROC holds the procedure GetWindowLongPtrW returned for this window, set before this
         // procedure was installed.
