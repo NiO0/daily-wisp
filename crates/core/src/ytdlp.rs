@@ -395,6 +395,7 @@ pub fn each_video_json(urls: &[String], mut on_video: impl FnMut(&str)) -> Resul
         .stderr(Stdio::null())
         .spawn()
         .map_err(|e| format!("couldn't start yt-dlp: {e}"))?;
+    end_with_app(&child);
     if let Some(out) = child.stdout.take() {
         for line in std::io::BufReader::new(out).lines() {
             let Ok(line) = line else { break };
@@ -433,6 +434,11 @@ fn spawn_until(program: &str, args: &[&str], cancelled: &dyn Fn() -> bool) -> Re
         std::io::ErrorKind::NotFound => format!("{program} isn't installed or isn't on PATH."),
         _ => format!("couldn't start {program}: {e}"),
     })?;
+    // yt-dlp's self-update leaves a process behind on purpose (see `Job::kill`).
+    if !args.contains(&"-U") {
+        end_with_app(&child);
+    }
+    // After `end_with_app`: a process already in a job joins another only as that job's child.
     let job = Job::of(&child);
     // Each pipe on its own thread, so a full pipe never stalls the program (-J prints about 1 MB).
     let out = read_all(child.stdout.take());
@@ -458,6 +464,48 @@ fn spawn_until(program: &str, args: &[&str], cancelled: &dyn Fn() -> bool) -> Re
         return Err(format!("{program} failed: {}", last_line(&err)));
     }
     Ok(String::from_utf8_lossy(&out.join().unwrap_or_default()).into_owned())
+}
+
+/// Puts a started program, and every process it starts, in a job that Windows ends together with the app
+/// (closed, crashed or killed): yt-dlp runs looking up the videos on screen were still running after the
+/// app was closed [seen 13 Dec 2026]. The job's handle is never closed; the OS closes it when the app ends,
+/// and that kills them.
+fn end_with_app(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        };
+        // As an address, since a raw handle is not Sync. 0: no job could be set up.
+        static JOB: OnceLock<usize> = OnceLock::new();
+        let job = *JOB.get_or_init(|| {
+            // SAFETY: creates and configures a new, unnamed job; every pointer passed lives for the call.
+            unsafe {
+                let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+                if job.is_null() {
+                    return 0;
+                }
+                let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = std::mem::zeroed();
+                info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+                let size = std::mem::size_of_val(&info) as u32;
+                if SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info as *const _ as _, size) == 0 {
+                    windows_sys::Win32::Foundation::CloseHandle(job);
+                    return 0;
+                }
+                job as usize
+            }
+        });
+        if job != 0 {
+            // SAFETY: the job lives until the process ends; the child's handle is open while it is borrowed.
+            unsafe {
+                AssignProcessToJobObject(job as _, child.as_raw_handle() as _);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = child;
 }
 
 /// A started program and every process it starts, for `kill`. winget's single-file yt-dlp.exe runs yt-dlp
