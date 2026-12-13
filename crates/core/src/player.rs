@@ -169,7 +169,7 @@ pub enum MpvEvent {
     Volume(f64),
     /// A quality was picked in mpv's right-click menu (`QUALITY_MESSAGE`).
     Quality(Quality),
-    /// The watched file downloads barely faster than it plays (`SlowCheck`); `Mpv::refetch` gets a fresh
+    /// The watched file downloads slower than it plays (`SlowCheck`); `Mpv::refetch` gets a fresh
     /// link. Reported once per file.
     Slow,
     /// mpv is gone: quit by the user (`q`) or crashed.
@@ -432,7 +432,9 @@ pub(crate) fn opt(key: &str, value: &str) -> String {
 fn youtube_playable(s: crate::youtube_play::Streams) -> Playable {
     let mut options = vec![opt("stream-lavf-o", &format!("request_size={REQUEST_SIZE}")), opt("force-media-title", &s.title)];
     if let Some(a) = &s.audio {
-        options.push(opt("audio-files", a));
+        // `-append` takes the value as one item: the plain list option splits it at the path separator,
+        // which is `:` on Linux and macOS, so `https://...` would become two paths.
+        options.push(opt("audio-files-append", a));
     }
     if let Some(path) = chapters_file(&s) {
         options.push(opt("chapters-file", &path.to_string_lossy()));
@@ -461,7 +463,8 @@ fn chapters_file(s: &crate::youtube_play::Streams) -> Option<PathBuf> {
 /// JSON message with `"async": true`: mpv 0.42 on Windows hangs up the IPC connection on that (tested 12
 /// Dec 2026), and the app took the lost connection for mpv quitting and closed the video at its first
 /// frame. Plain lines get no reply.
-pub(crate) fn sub_add_line(s: &crate::youtube_play::Subtitle) -> String {
+/// `select` turns the track on ("select"); otherwise it is only listed ("auto").
+pub(crate) fn sub_add_line(s: &crate::youtube_play::Subtitle, select: bool) -> String {
     let quote = |v: &str| {
         let escaped: String = v
             .chars()
@@ -473,7 +476,8 @@ pub(crate) fn sub_add_line(s: &crate::youtube_play::Subtitle) -> String {
             .collect();
         format!("\"{escaped}\"")
     };
-    format!("async sub-add {} auto {} {}\n", quote(&s.url), quote(&s.title), quote(&s.lang))
+    let flag = if select { "select" } else { "auto" };
+    format!("async sub-add {} {flag} {} {}\n", quote(&s.url), quote(&s.title), quote(&s.lang))
 }
 
 /// What the window shows for an Audio only file, as `loadfile` options: the video's thumbnail as cover art
@@ -486,7 +490,8 @@ pub(crate) fn audio_picture(url: &str, quality: Quality) -> Vec<String> {
     let id = crate::youtube_play::video_id(url)
         .filter(|id| id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')));
     if let Some(id) = id {
-        return vec![opt("cover-art-files", &format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))];
+        // `-append`: one item, never split at `:` (see `youtube_playable`).
+        return vec![opt("cover-art-files-append", &format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg"))];
     }
     let color = if url.contains("twitch.tv") { "0xB57EE6" } else { "0xF06A6A" };
     vec![opt("lavfi-complex", &format!("[aid1]asplit[ao][w];[w]showwaves=s=640x240:mode=cline:rate=15:colors={color}[vo]"))]
@@ -533,8 +538,9 @@ pub(crate) struct Tickets {
     pub(crate) wanted: AtomicU64,
     /// The load whose `loadfile` was sent last.
     pub(crate) sent: AtomicU64,
-    /// Subtitle tracks for a load (its ticket), added by the event thread at that file's first frame.
-    pub(crate) subs: std::sync::Mutex<Option<(u64, Vec<crate::youtube_play::Subtitle>)>>,
+    /// Subtitle tracks for a load (its ticket), added by the event thread at that file's first frame, and
+    /// the title of the one to turn on (the track that was on before a reload).
+    pub(crate) subs: std::sync::Mutex<Option<(u64, Vec<crate::youtube_play::Subtitle>, Option<String>)>>,
     /// The file is being watched, not preloaded: only then does a slow download count (`SlowCheck`). A
     /// preload stops reading ahead after a few seconds on purpose.
     pub(crate) watching: std::sync::atomic::AtomicBool,
@@ -549,16 +555,30 @@ impl Tickets {
         self.wanted.load(Ordering::SeqCst) == ticket
     }
 
-    /// Keeps `subs` for the load `ticket`, replacing any earlier load's.
-    pub(crate) fn set_subs(&self, ticket: u64, subs: Vec<crate::youtube_play::Subtitle>) {
-        *self.subs.lock().unwrap_or_else(|e| e.into_inner()) = Some((ticket, subs));
+    /// Keeps `subs` for the load `ticket`, replacing any earlier load's. `selected` is the title of the track
+    /// to turn on when they are added.
+    pub(crate) fn set_subs(&self, ticket: u64, subs: Vec<crate::youtube_play::Subtitle>, selected: Option<String>) {
+        *self.subs.lock().unwrap_or_else(|e| e.into_inner()) = Some((ticket, subs, selected));
     }
 
-    /// The subtitle tracks kept for the load `ticket`, once: another load's are left alone.
-    pub(crate) fn take_subs(&self, ticket: u64) -> Vec<crate::youtube_play::Subtitle> {
+    /// The subtitle tracks kept for the load `ticket`, each with whether to turn it on, once: another load's
+    /// are left alone.
+    pub(crate) fn take_subs(&self, ticket: u64) -> Vec<(crate::youtube_play::Subtitle, bool)> {
         let mut kept = self.subs.lock().unwrap_or_else(|e| e.into_inner());
         match kept.take() {
-            Some((t, subs)) if t == ticket => subs,
+            Some((t, subs, selected)) if t == ticket => {
+                // Only the first track with that title, so two are never on at once.
+                let mut pending = selected;
+                subs.into_iter()
+                    .map(|s| {
+                        let on = pending.as_deref() == Some(s.title.as_str());
+                        if on {
+                            pending = None;
+                        }
+                        (s, on)
+                    })
+                    .collect()
+            }
             other => {
                 *kept = other;
                 Vec::new()
@@ -569,11 +589,12 @@ impl Tickets {
 
 /// How long a download has to stay slow before `SlowCheck` calls it slow.
 const SLOW_WINDOW_SECS: f64 = 10.0;
-/// Seconds of media fetched per second below which a download counts as slow: barely faster than it plays,
-/// so every jump or network hiccup stalls it. YouTube hands out some stream links that it serves at a crawl
-/// (measured 12 Dec 2026: 0.07-0.13 MiB/s on one link, 2-3 MiB/s on a fresh link for the same video a while
-/// later), so a fresh link usually helps.
-const SLOW_RATE: f64 = 1.3;
+/// Seconds of media fetched per second below which a download counts as slow: slower than it plays, so it
+/// will stall. YouTube hands out some stream links that it serves at a crawl (measured 12 Dec 2026:
+/// 0.07-0.13 MiB/s on one link, 2-3 MiB/s on a fresh link for the same video a while later), so a fresh link
+/// usually helps. Not higher: a download a little faster than playback still plays without stalls, and when
+/// the connection itself is the limit (a high quality on a slow line) a fresh link only adds a reload.
+const SLOW_RATE: f64 = 1.0;
 /// With this much read ahead, playback is safe however fast the rest comes.
 const ENOUGH_AHEAD_SECS: f64 = 30.0;
 
@@ -713,7 +734,7 @@ impl Mpv {
                     }
                     p.options.extend(audio_picture(&url, quality));
                     let secs = if paused { PRELOAD_SECS } else { FULL_CACHE_SECS };
-                    tickets.set_subs(ticket, std::mem::take(&mut p.subs));
+                    tickets.set_subs(ticket, std::mem::take(&mut p.subs), None);
                     tickets.sent.store(ticket, Ordering::SeqCst);
                     for c in [
                         json!(["set_property", "pause", paused]),
@@ -730,12 +751,18 @@ impl Mpv {
                     if stale() {
                         continue;
                     }
-                    let pos = request(conn, reader, json!(["get_property", "time-pos"]))?["data"].as_f64();
-                    let live = request(conn, reader, json!(["get_property", "duration"]))?["data"].is_null();
                     let mut p = resolver.playable(&url, quality, &stale);
                     if stale() {
                         continue;
                     }
+                    // Read once the new link is in hand: the video plays on while yt-dlp works (2-4 s), and a
+                    // position read before would jump back that far.
+                    let pos = request(conn, reader, json!(["get_property", "time-pos"]))?["data"].as_f64();
+                    let live = request(conn, reader, json!(["get_property", "duration"]))?["data"].is_null();
+                    // The caption track that is on, turned on again once the reloaded file has its tracks.
+                    let sub = request(conn, reader, json!(["get_property", "current-tracks/sub/title"]))?["data"]
+                        .as_str()
+                        .map(String::from);
                     p.options.extend(audio_picture(&url, quality));
                     request(conn, reader, json!(["set_property", "ytdl-format", quality.ytdl_format()]))?;
                     request(conn, reader, json!(["set_property", QUALITY_PROPERTY, quality.key()]))?;
@@ -743,7 +770,7 @@ impl Mpv {
                         p.options.push(format!("start={pos:.1}"));
                     }
                     // The reloaded file starts without the old one's subtitle tracks.
-                    tickets.set_subs(ticket, std::mem::take(&mut p.subs));
+                    tickets.set_subs(ticket, std::mem::take(&mut p.subs), sub);
                     tickets.sent.store(ticket, Ordering::SeqCst);
                     request(conn, reader, json!(["loadfile", p.file, "replace", -1, p.options.join(",")]))?;
                 }
@@ -855,8 +882,8 @@ impl Mpv {
             // The subtitle tracks come once the file plays, so they never delay its first frame, and load in
             // the background (`sub_add_line`). "auto" lists a track without turning it on.
             if v["event"] == "playback-restart" && tickets.wanted(file) {
-                for s in tickets.take_subs(file) {
-                    writer.write_all(sub_add_line(&s).as_bytes())?;
+                for (s, on) in tickets.take_subs(file) {
+                    writer.write_all(sub_add_line(&s, on).as_bytes())?;
                 }
             }
             match event(&v, &mut log) {
@@ -908,11 +935,14 @@ mod tests {
 
     #[test]
     fn slow_downloads_are_caught_and_fast_ones_are_not() {
-        // Fetching 1 s of media per second with 3 s read ahead: slow once the window has passed, once.
+        // Fetching half a second of media per second with 3 s read ahead: slow once the window has passed, once.
         let mut c = SlowCheck::default();
-        let caught: Vec<bool> = (0..=12).map(|t| c.sample(t as f64, 3.0 + t as f64, 3.0, true)).collect();
+        let caught: Vec<bool> = (0..=12).map(|t| c.sample(t as f64, 3.0 + 0.5 * t as f64, 3.0, true)).collect();
         assert_eq!(caught.iter().filter(|&&s| s).count(), 1);
         assert!(caught[10]);
+        // A little faster than it plays (a high quality on a line just fast enough): plays fine, never.
+        let mut c = SlowCheck::default();
+        assert!((0..=30).all(|t| !c.sample(t as f64, 3.0 + 1.1 * t as f64, 3.0, true)));
         // Three times faster than it plays: never.
         let mut c = SlowCheck::default();
         assert!((0..=30).all(|t| !c.sample(t as f64, 3.0 * t as f64, 2.0 * t as f64 % 29.0, true)));
@@ -924,32 +954,36 @@ mod tests {
         // A seek back (the cache now ends earlier) starts a new window.
         let mut c = SlowCheck::default();
         assert!(!c.sample(0.0, 100.0, 3.0, true));
-        assert!(!c.sample(9.0, 109.0, 3.0, true));
+        assert!(!c.sample(9.0, 104.5, 3.0, true));
         assert!(!c.sample(10.0, 20.0, 3.0, true));
-        assert!(!c.sample(19.0, 29.0, 3.0, true));
-        assert!(c.sample(20.0, 30.0, 3.0, true));
+        assert!(!c.sample(19.0, 24.5, 3.0, true));
+        assert!(c.sample(20.0, 25.0, 3.0, true));
     }
 
     #[test]
     fn sub_add_is_a_quoted_async_line() {
         let s = crate::youtube_play::Subtitle { url: "https://x/t?a=1&b=2".into(), title: "Say \"hi\" \\ (auto)\n".into(), lang: "en".into() };
-        assert_eq!(sub_add_line(&s), "async sub-add \"https://x/t?a=1&b=2\" auto \"Say \\\"hi\\\" \\\\ (auto)\" \"en\"\n");
+        assert_eq!(sub_add_line(&s, false), "async sub-add \"https://x/t?a=1&b=2\" auto \"Say \\\"hi\\\" \\\\ (auto)\" \"en\"\n");
+        assert!(sub_add_line(&s, true).starts_with("async sub-add \"https://x/t?a=1&b=2\" select "));
     }
 
     #[test]
     fn subtitles_go_only_to_their_own_load() {
         let sub = |lang: &str| crate::youtube_play::Subtitle { url: format!("{lang}.vtt"), title: lang.into(), lang: lang.into() };
         let t = Tickets::default();
-        t.set_subs(3, vec![sub("en")]);
+        t.set_subs(3, vec![sub("en")], None);
         // Another load's first frame (a preload replaced by a click) neither gets nor spends them.
         assert!(t.take_subs(2).is_empty());
-        assert_eq!(t.take_subs(3), vec![sub("en")]);
+        assert_eq!(t.take_subs(3), vec![(sub("en"), false)]);
         // Once: a seek's `playback-restart` adds nothing again.
         assert!(t.take_subs(3).is_empty());
         // A newer load replaces what an older one left.
-        t.set_subs(4, vec![sub("de")]);
-        t.set_subs(5, vec![]);
+        t.set_subs(4, vec![sub("de")], None);
+        t.set_subs(5, vec![], None);
         assert!(t.take_subs(4).is_empty());
+        // After a reload, the track that was on is turned on again, only once.
+        t.set_subs(6, vec![sub("en"), sub("de"), sub("de")], Some("de".into()));
+        assert_eq!(t.take_subs(6), vec![(sub("en"), false), (sub("de"), true), (sub("de"), false)]);
     }
 
     #[test]
@@ -1059,7 +1093,7 @@ mod tests {
     fn audio_only_gets_a_picture() {
         let yt = "https://www.youtube.com/watch?v=abc_DEF-123";
         assert!(audio_picture(yt, Quality::P720).is_empty());
-        assert_eq!(audio_picture(yt, Quality::Audio), vec!["cover-art-files=%48%https://i.ytimg.com/vi/abc_DEF-123/hqdefault.jpg".to_string()]);
+        assert_eq!(audio_picture(yt, Quality::Audio), vec!["cover-art-files-append=%48%https://i.ytimg.com/vi/abc_DEF-123/hqdefault.jpg".to_string()]);
         let twitch = audio_picture("https://www.twitch.tv/someone", Quality::Audio);
         assert!(twitch[0].starts_with("lavfi-complex=%") && twitch[0].contains("showwaves") && twitch[0].contains("[ao]"));
     }

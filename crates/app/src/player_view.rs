@@ -30,6 +30,8 @@ const QUALITY_KEY: &str = "player_quality";
 /// The video volume the user last set (0-100), kept across videos and app starts. The music player keeps its
 /// own (music.volume).
 const VOLUME_KEY: &str = "player_volume";
+/// How long the volume has to stay put before it is saved.
+const VOLUME_SAVE_DELAY: Duration = Duration::from_secs(1);
 pub(crate) const MPV_PATH_KEY: &str = "mpv_path";
 
 // Player.state
@@ -108,6 +110,8 @@ pub struct PlayerView {
     paused: bool,
     /// The volume the user last set (`VOLUME_KEY`), given to each mpv the view starts.
     volume: u32,
+    /// Saves `volume` once it stops changing (`VOLUME_SAVE_DELAY`).
+    volume_timer: slint::Timer,
     /// Fresh links fetched for the open video after slow downloads (`MAX_REFETCHES`).
     refetches: u32,
 }
@@ -140,6 +144,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Rc<RefCell<PlayerView>> {
             rect: rect.clone(),
             paused: false,
             volume,
+            volume_timer: slint::Timer::default(),
             refetches: 0,
         })
     });
@@ -498,14 +503,18 @@ impl PlayerView {
                 }
                 self.fail(text)
             }
-            // Saved when it changes, so the next mpv (another video after this one was freed, or the next app
-            // start) begins at the same level. mpv itself keeps it from one video to the next.
+            // Saved once it settles, so the next mpv (another video after this one was freed, or the next app
+            // start) begins at the same level; a spin of the wheel is one write, not one per step. mpv itself
+            // keeps it from one video to the next.
             EV_VOLUME => {
                 if let Ok(v) = text.parse::<u32>() {
                     let v = v.min(100);
                     if v != self.volume {
                         self.volume = v;
-                        let _ = self.store.set_setting(VOLUME_KEY, &v.to_string());
+                        let store = self.store.clone();
+                        self.volume_timer.start(slint::TimerMode::SingleShot, VOLUME_SAVE_DELAY, move || {
+                            let _ = store.set_setting(VOLUME_KEY, &v.to_string());
+                        });
                     }
                 }
             }
