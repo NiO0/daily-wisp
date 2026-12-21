@@ -5,6 +5,8 @@
 
 pub mod audio;
 pub mod data;
+/// Saving YouTube videos with yt-dlp, and the list of saved ones.
+pub mod downloads;
 pub mod error;
 #[cfg(feature = "http")]
 pub mod http;

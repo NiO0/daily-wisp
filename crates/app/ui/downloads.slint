@@ -1,0 +1,294 @@
+// The Downloads page: videos saved with the player's Download button, newest first (core `downloads`, Rust
+// src/downloads_view.rs). Running downloads show their progress; saved ones play in the app's player above
+// the list, show in Explorer, or are deleted with their files (asked first, on the row).
+import { Scroller } from "scroll.slint";
+import { Theme, Tok } from "tokens.slint";
+import { Squishy } from "common.slint";
+import { Thumbs } from "feed.slint";
+import { SetupPrompt } from "import.slint";
+
+export struct DownloadRow {
+    id: int,
+    title: string,
+    channel: string,
+    // The YouTube video id, for `Thumbs.get`.
+    thumb-id: string,
+    // 0 waiting its turn, 1 downloading, 2 saved, 3 failed
+    state: int,
+    // 0 to 1 while downloading.
+    progress: float,
+    // "1440p · 1.2 GB · 12:32", "45% · 3.1 MB/s · 2 min left", "Waiting · 4K", or why it failed.
+    detail: string,
+    // Saved, but a file it saved is gone.
+    missing: bool,
+}
+
+export global Downloads {
+    in property <[DownloadRow]> rows;
+    // Where new downloads go.
+    in property <string> folder;
+    // "3 videos · 4.2 GB"
+    in property <string> summary;
+    // ffmpeg, which joins a video's picture and sound: 0 found, 1 missing, 2 installing, 3 the install failed.
+    in property <int> ffmpeg;
+    in property <string> ffmpeg-error;
+    // The row asking "Delete?" (a row id), or -1.
+    in-out property <int> deleting: -1;
+    callback play(int);
+    callback show-file(int);
+    callback cancel(int);
+    callback retry(int);
+    callback delete(int);
+    callback open-folder();
+    callback change-folder();
+    callback install-ffmpeg();
+    // The page opened: files deleted outside the app show as missing, an ffmpeg installed meanwhile counts.
+    callback shown();
+}
+
+// A small text button on a row or in the header.
+component TextAction inherits Squishy {
+    in property <string> text;
+    // Outlined: the row's main action.
+    in property <bool> strong;
+    in property <bool> danger;
+    height: 30px;
+    width: label.preferred-width + 22px;
+    depth: 0.92;
+    border-radius: Tok.radius-button;
+    border-width: root.strong ? 1px : 0;
+    border-color: Theme.c.text-section;
+    background: self.has-hover ? Theme.c.bg-hover : transparent;
+    label := Text {
+        text: root.text;
+        color: root.danger ? Theme.c.status-error : root.strong ? Theme.c.text-section : Theme.c.text-secondary;
+        font-size: Tok.font-body-size;
+        font-weight: root.strong ? 600 : 400;
+    }
+}
+
+component DownloadLine inherits Rectangle {
+    in property <DownloadRow> data;
+    // The list moves under a still pointer: its hovers are not the user's.
+    in property <bool> moving;
+    property <bool> asking: Downloads.deleting == root.data.id;
+    property <bool> playable: root.data.state == 2 && !root.data.missing;
+    property <bool> hot: ta.has-hover && root.playable && !root.moving && !root.asking;
+    property <image> thumb: Thumbs.get(root.data.thumb-id, Thumbs.version);
+    height: 96px;
+    border-radius: Tok.radius-inset;
+    background: root.hot ? Theme.c.bg-hover : transparent;
+    animate background { duration: Tok.motion-fast; }
+    ta := TouchArea {
+        mouse-cursor: root.playable ? pointer : default;
+        clicked => {
+            if root.playable && !root.asking {
+                Downloads.play(root.data.id);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: Tok.space-l;
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 128px;
+                height: 72px;
+                border-radius: Tok.radius-thumb;
+                clip: true;
+                background: Theme.c.bg-thumb-placeholder;
+                opacity: root.data.state == 2 && !root.data.missing ? 1 : 0.62;
+                if root.thumb.width > 0: Image {
+                    width: 100%;
+                    height: 100%;
+                    source: root.thumb;
+                    image-fit: cover;
+                }
+                if root.hot: Rectangle {
+                    background: #00000066;
+                    Image { source: @image-url("icons/play-fill.svg"); width: 24px; height: 24px; colorize: white; }
+                }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 5px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.data.title;
+                font-size: Tok.font-body-size;
+                font-weight: 600;
+                color: Theme.c.text-section;
+                overflow: elide;
+            }
+            if root.data.channel != "": Text {
+                text: root.data.channel;
+                font-size: Tok.font-meta-size;
+                color: Theme.c.text-tertiary;
+                overflow: elide;
+            }
+            if root.data.state == 1: Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: Theme.c.bg-inset;
+                Rectangle {
+                    x: 0;
+                    width: parent.width * clamp(root.data.progress, 0, 1);
+                    height: parent.height;
+                    border-radius: 2px;
+                    background: Theme.c.accent-youtube;
+                    animate width { duration: 250ms; }
+                }
+            }
+            Text {
+                text: !root.asking ? root.data.detail
+                    : root.data.state == 2 && !root.data.missing ? "Delete the saved video from this PC?"
+                    : "Take it off the list? Its unfinished files are deleted.";
+                font-size: Tok.font-meta-size;
+                color: root.asking || root.data.state == 3 || root.data.missing ? Theme.c.status-error : Theme.c.text-tertiary;
+                overflow: elide;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            HorizontalLayout {
+                spacing: 4px;
+                if root.asking: TextAction {
+                    text: "Delete";
+                    danger: true;
+                    clicked => {
+                        Downloads.deleting = -1;
+                        Downloads.delete(root.data.id);
+                    }
+                }
+                if root.asking: TextAction {
+                    text: "Cancel";
+                    clicked => { Downloads.deleting = -1; }
+                }
+                if !root.asking && root.playable: TextAction {
+                    text: "Play";
+                    strong: true;
+                    clicked => { Downloads.play(root.data.id); }
+                }
+                if !root.asking && root.playable: TextAction {
+                    text: "Show in folder";
+                    clicked => { Downloads.show-file(root.data.id); }
+                }
+                if !root.asking && root.data.state == 3: TextAction {
+                    text: "Retry";
+                    strong: true;
+                    clicked => { Downloads.retry(root.data.id); }
+                }
+                if !root.asking && (root.data.state == 0 || root.data.state == 1): TextAction {
+                    text: "Cancel";
+                    clicked => { Downloads.cancel(root.data.id); }
+                }
+                if !root.asking && (root.data.state == 2 || root.data.state == 3): TextAction {
+                    text: "Delete";
+                    clicked => { Downloads.deleting = root.data.id; }
+                }
+            }
+        }
+    }
+}
+
+export component DownloadsPage inherits Rectangle {
+    // A saved video plays above: only the list.
+    in property <bool> compact;
+    VerticalLayout {
+        padding-top: root.compact ? 0 : 22px;
+        padding-bottom: 24px;
+        spacing: 16px;
+        if !root.compact: HorizontalLayout {
+            spacing: Tok.space-s;
+            Text {
+                text: "Saved in";
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+            // Elided from its end when the window is narrow; never wider than the path.
+            folder := Rectangle {
+                horizontal-stretch: 1;
+                max-width: path.preferred-width;
+                path := Text {
+                    width: 100%;
+                    text: Downloads.folder;
+                    color: Theme.c.text-body;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            TextAction {
+                text: "Open folder";
+                strong: true;
+                clicked => { Downloads.open-folder(); }
+            }
+            TextAction {
+                text: "Change…";
+                clicked => { Downloads.change-folder(); }
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: Downloads.summary;
+                color: Theme.c.text-tertiary;
+                vertical-alignment: center;
+            }
+        }
+        if !root.compact && Downloads.ffmpeg != 0: SetupPrompt {
+            text: Downloads.ffmpeg == 3 ? "Couldn’t install ffmpeg. " + Downloads.ffmpeg-error
+                : "Without ffmpeg, a video’s picture and sound are saved as two files. The app plays them together; install ffmpeg to save one file other players can open too.";
+            button: Downloads.ffmpeg == 2 ? "Installing…" : Downloads.ffmpeg == 3 ? "Try again" : "Install ffmpeg";
+            clicked => {
+                if Downloads.ffmpeg != 2 {
+                    Downloads.install-ffmpeg();
+                }
+            }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            background: Theme.c.bg-card;
+            border-width: 1px;
+            border-color: Theme.c.border-card;
+            border-radius: Tok.radius-card;
+            drop-shadow-offset-x: Theme.c.shadow-card.x;
+            drop-shadow-offset-y: Theme.c.shadow-card.y;
+            drop-shadow-blur: Theme.c.shadow-card.blur;
+            drop-shadow-color: Theme.c.shadow-card.color;
+            if Downloads.rows.length > 0: list := Scroller {
+                x: 0;
+                y: 8px;
+                width: parent.width;
+                height: parent.height - 16px;
+                VerticalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    alignment: start;
+                    for row in Downloads.rows: DownloadLine {
+                        data: row;
+                        moving: list.moving;
+                    }
+                }
+            }
+            if Downloads.rows.length == 0: VerticalLayout {
+                alignment: center;
+                padding: 40px;
+                spacing: Tok.space-s;
+                Text {
+                    text: "No downloads yet";
+                    horizontal-alignment: center;
+                    font-size: Tok.font-card-title-size;
+                    font-weight: Tok.font-card-title-weight;
+                    color: Theme.c.text-section;
+                }
+                Text {
+                    text: "Open a YouTube video and press Download above it. It’s saved at the quality the player is set to.";
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                    color: Theme.c.text-secondary;
+                }
+            }
+        }
+    }
+}

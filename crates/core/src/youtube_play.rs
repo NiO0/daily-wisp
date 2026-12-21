@@ -522,6 +522,24 @@ mod tests {
     }
 
     #[test]
+    fn picks_1440p_and_4k_without_av1() {
+        // Above 1080p YouTube has no H.264: VP9 and AV1 only, here AV1 alone at 4K (as some videos do).
+        let mut info = info();
+        let formats = info["formats"].as_array_mut().unwrap();
+        formats.push(fmt("308", "vp9", "none", 1440.0, 6579.0, "https"));
+        formats.push(fmt("400", "av01.0.12M.08", "none", 1440.0, 4111.0, "https"));
+        formats.push(fmt("401", "av01.0.13M.08", "none", 2160.0, 8844.0, "https"));
+        assert_eq!(pick(&info, Quality::P1440).unwrap().0, "u308");
+        // 4K exists only as AV1, so the best VP9 under it plays, as with `Best`.
+        assert_eq!(pick(&info, Quality::P2160).unwrap().0, "u308");
+        assert_eq!(pick(&info, Quality::Best).unwrap().0, "u308");
+        info["formats"].as_array_mut().unwrap().push(fmt("315", "vp9", "none", 2160.0, 18518.0, "https"));
+        assert_eq!(pick(&info, Quality::P2160).unwrap().0, "u315");
+        assert_eq!(pick(&info, Quality::P1440).unwrap().0, "u308");
+        assert_eq!(pick(&info, Quality::P1080).unwrap().0, "u303");
+    }
+
+    #[test]
     fn picks_the_original_audio_over_ai_dubs() {
         let lang =|id: &str, tbr: f64, pref: f64| {
             let mut f = fmt(id, "none", "opus", 0.0, tbr, "https");

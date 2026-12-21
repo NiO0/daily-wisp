@@ -1,6 +1,6 @@
 // The player (mockup ui/screens/player.html, handover 9.1). mpv draws the video and its own controls in a
 // native window that Rust places over a VideoSlot; the UI owns only the dark strip above it (Back, title,
-// channel, Follow, quality) and the loading and error panels shown before mpv has a frame.
+// channel, Follow, Download, quality) and the loading and error panels shown before mpv has a frame.
 // Nothing the UI draws may overlap the slot while video shows, so the quality menu opens sideways in the strip.
 // Rust: src/player_view.rs.
 import { Theme, Tok } from "tokens.slint";
@@ -20,6 +20,15 @@ export global Player {
     in property <string> lower;
     in property <[string]> qualities;
     in property <int> quality;
+    // A saved copy plays (Downloads page): no quality menu and no Download button.
+    in property <bool> local;
+    // The Download button (src/downloads_view.rs): 0 hidden (not a YouTube video), 1 Download, 2 downloading,
+    // 3 saved, 4 waiting its turn. Pressed again once in the list, it opens the Downloads page.
+    in property <int> download-state;
+    in property <float> download-progress;
+    callback download();
+    // The open video changed: Rust sets the Download button for it.
+    callback check-download();
     // The Follow button: 0 hidden (channel already in the list, or unknown), 1 Follow, 2 just followed.
     in property <int> follow-state;
     callback follow();
@@ -122,7 +131,7 @@ component LoadingPanel inherits VerticalLayout {
         font-weight: 600;
     }
     if !root.small: Text {
-        text: "yt-dlp finds the \{Player.qualities[Player.quality]} stream, then mpv starts.";
+        text: Player.local ? "Opening the saved copy." : "yt-dlp finds the \{Player.qualities[Player.quality]} stream, then mpv starts.";
         horizontal-alignment: center;
         color: Theme.c.player-chrome;
         opacity: 0.7;
@@ -261,10 +270,49 @@ component QualityMenu inherits Rectangle {
     }
 }
 
-// The dark strip (Back, now playing, Follow, quality) and the video, across the top of the page the video
-// was opened from.
+// Saves the open YouTube video at the player's quality, then shows how far it got.
+component DownloadButton inherits Squishy {
+    // As Player.download-state. (Not `state`: Squishy's `states` already use that name.)
+    in property <int> mode;
+    in property <float> progress;
+    height: 36px;
+    // Wide enough for "Downloading 100%", so the strip doesn't shift while it counts.
+    width: max(150px, row.preferred-width + 24px);
+    depth: 0.95;
+    border-radius: Tok.radius-button;
+    border-width: 1px;
+    border-color: Theme.c.player-play-circle;
+    background: self.has-hover ? Theme.c.player-play-circle : transparent;
+    row := HorizontalLayout {
+        alignment: center;
+        spacing: 6px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                source: root.mode == 3 ? @image-url("icons/check.svg") : @image-url("icons/download.svg");
+                width: 16px;
+                height: 16px;
+                colorize: Theme.c.text-on-dark;
+            }
+        }
+        Text {
+            text: root.mode == 2 ? "Downloading \{floor(root.progress * 100)}%" : root.mode == 3 ? "Downloaded" : root.mode == 4 ? "Waiting" : "Download";
+            color: Theme.c.text-on-dark;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// The dark strip (Back, now playing, Follow, Download, quality) and the video, across the top of the page the
+// video was opened from.
 export component PlayerPane inherits VerticalLayout {
     in property <length> video-height;
+    // The Download button follows the open video; the pane exists only while the big player shows.
+    property <string> video: Player.url;
+    property <bool> local: Player.local;
+    init => { Player.check-download(); }
+    changed video => { Player.check-download(); }
+    changed local => { Player.check-download(); }
     Rectangle {
         height: Tok.size-title-bar;
         background: Theme.c.player-bg;
@@ -365,7 +413,15 @@ export component PlayerPane inherits VerticalLayout {
                 Text { text: "Following"; color: Theme.c.text-on-dark.transparentize(35%); vertical-alignment: center; }
             }
             Rectangle { horizontal-stretch: 0.01; }
-            VerticalLayout {
+            if Player.download-state > 0: VerticalLayout {
+                alignment: center;
+                DownloadButton {
+                    mode: Player.download-state;
+                    progress: Player.download-progress;
+                    clicked => { Player.download(); }
+                }
+            }
+            if !Player.local: VerticalLayout {
                 alignment: center;
                 QualityMenu { enabled: Player.state != 1; }
             }
