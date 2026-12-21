@@ -9,7 +9,8 @@ A lightweight native desktop app that combines a creator feed (YouTube and Twitc
 **Feeds**
 - YouTube: a chronological feed of the channels you follow, from RSS. You can import them from Takeout, a browser extension export, or a pasted list, or add a channel by link or @handle. Search runs through yt-dlp.
 - Twitch: log in to sync your follows, see live status, and find channels.
-- A built-in player (mpv with the [ModernZ](https://github.com/Samillion/ModernZ) controls) that has a quality selector, YouTube chapters, a mini player and a disk cache that adapts to free space.
+- A built-in player (mpv with the [ModernZ](https://github.com/Samillion/ModernZ) controls) that has a quality selector (360p up to 4K), YouTube chapters, a mini player and a disk cache that adapts to free space.
+- Downloads: the player's Download button saves a YouTube video at the chosen quality with yt-dlp. The Downloads page shows their progress, and plays, opens in Explorer or deletes what was saved. New downloads go to Videos\Daily Wisp, or a folder you pick.
 - Music: YouTube Music and internet radio ([radio-browser](https://www.radio-browser.info)), played inside the app.
 
 **Planner modules** (each one can be switched on or off in Settings)
@@ -30,6 +31,7 @@ A lightweight native desktop app that combines a creator feed (YouTube and Twitc
 - Windows 10/11 (x64)
 - [Rust](https://rustup.rs) stable (MSVC toolchain)
 - **yt-dlp** at runtime, and **mpv** unless the app ships libmpv (below). The app checks for what it needs and offers to install it.
+- **ffmpeg** (optional) for downloads above 360p. yt-dlp needs it to join a video's picture and sound into one file. Without it the two are saved side by side and the app plays them together. The Downloads page offers to install it with winget.
 
 ## Build and run
 

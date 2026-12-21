@@ -1,14 +1,14 @@
 //! Daily Wisp desktop app (Slint UI over the UI-agnostic core).
 //!
 //! `daily-wisp --demo` runs on an in-memory database seeded with sample tasks and videos.
-//! `--page youtube` (or twitch, workouts, groceries, calendar, diary, settings) opens on that page. `--grocery-day` (with `--demo`)
+//! `--page youtube` (or twitch, workouts, groceries, calendar, diary, music, downloads, settings) opens on that page. `--grocery-day` (with `--demo`)
 //! makes today grocery day. `--shopping` opens shopping mode; `--type <text>` types into the groceries add field
 //! (suggestions show); `--focus-start` starts the focus timer (testing).
 //! `--import <file>` opens the YouTube import review for a Takeout ZIP or subscriptions export.
 //! `--play <url>` opens a video in the player on the YouTube page (testing, since clicks cannot be scripted);
 //! with `--page home` it plays in the mini player instead. `--channel <id>` gives it that YouTube channel (the
-//! Follow button shows when the channel is not in the list), `--follow` presses Follow, and `--mini` presses Back
-//! once it plays (the video goes on in the mini player).
+//! Follow button shows when the channel is not in the list), `--follow` presses Follow, `--download` presses Download,
+//! and `--mini` presses Back once it plays (the video goes on in the mini player).
 //! `--find <words>` opens Twitch's "Find channels" and searches for the words (testing).
 //! `--search <words>` runs the Twitch page's search pill (live streams) for the words (testing).
 //! `--add <link>` adds the YouTube channel behind a link or @handle, like the "Add channel" field (testing).
@@ -30,6 +30,7 @@
 //! (testing). `--diary-shelves game,movie,show` sets which Diary shelves show, as Settings does (testing).
 //! `--music-tab radio`, `--music-search "<words>"`, `--music-mood N` (radio mood chip) and `--music-play <video id>` drive the
 //! Music page (testing; `--page music` opens it).
+//! `--download-dir <folder>` saves downloads in that folder, as "Change…" on the Downloads page does (testing).
 //! `--mpv-missing` shows the mpv check as if mpv were not installed (screenshots of Settings and the wizard).
 //! `--onboarding` opens the first-run setup wizard (a new database opens it by itself).
 //! `--steps` opens the setup steps that the YouTube and Twitch prompts open while nothing is followed (testing).
@@ -45,6 +46,7 @@ mod day;
 mod deck;
 mod deck_view;
 mod diary_view;
+mod downloads_view;
 mod feed_view;
 mod focus_view;
 mod groceries_view;
@@ -70,7 +72,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use daily_wisp_core::marks::MarkSource;
-use daily_wisp_core::{schedule, search_cache, yt_search, Channel, Item, ItemKind, Platform, Store};
+use daily_wisp_core::{downloads, schedule, search_cache, yt_search, Channel, Item, ItemKind, Platform, Store};
 use daily_wisp_tasks::{self as tasks, Category, NewTask};
 use daily_wisp_calendar as calendar_module;
 use daily_wisp_diary as diary;
@@ -325,6 +327,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     diary::enable(&mut store)?;
     music::enable(&mut store)?;
     search_cache::enable(&mut store)?;
+    downloads::enable(&mut store)?;
     // Before anything is stored: a new database opens the setup wizard (`--onboarding` forces it). The
     // media edition skips it: its wizard would offer planner modules it does not load.
     let first_run =
@@ -359,7 +362,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.set_page(1);
     }
     if let Some(page) = std::env::args().skip_while(|a| a != "--page").nth(1) {
-        ui.set_page(match page.as_str() { "youtube" => 1, "twitch" => 2, "workouts" => 3, "groceries" => 4, "calendar" => 5, "diary" => 6, "music" => 7, "settings" => 9, _ => 0 });
+        ui.set_page(match page.as_str() { "youtube" => 1, "twitch" => 2, "workouts" => 3, "groceries" => 4, "calendar" => 5, "diary" => 6, "music" => 7, "downloads" => 8, "settings" => 9, _ => 0 });
     }
     let store = Rc::new(store);
     // The one midnight timer (handover 17); `--day` shifts it for testing.
@@ -516,6 +519,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let expiry = search_expiry(&store);
     let feed = loaded[0].then(|| feed_view::install(&ui, store.clone(), db_path, player.clone(), backend, expiry));
     install_follow(&ui, player.clone(), feed.clone(), twitch);
+    if let Some(dir) = std::env::args().skip_while(|a| a != "--download-dir").nth(1) {
+        store.set_setting(downloads_view::DIR_KEY, &dir)?;
+    }
+    // Downloads are YouTube videos: the page and the button go with the YouTube module.
+    let _downloads = loaded[0].then(|| downloads_view::install(&ui, store.clone(), player.clone()));
     let _import = feed.map(|feed| import_view::install(&ui, store, feed));
     if std::env::args().any(|a| a == "--steps") {
         ui.global::<YtFeed>().set_steps(true);
@@ -605,11 +613,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 channel: channel_id.clone(),
                 channel_id,
                 page: 1,
+                local: None,
             };
             player.borrow_mut().play(req);
             let Some(ui) = follow_ui.upgrade() else { return };
             if std::env::args().any(|a| a == "--follow") {
                 ui.global::<Player>().invoke_follow();
+            }
+            if std::env::args().any(|a| a == "--download") {
+                ui.global::<Player>().invoke_download();
             }
             if std::env::args().any(|a| a == "--mini") {
                 ui.global::<Player>().set_mini(true);

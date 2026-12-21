@@ -26,9 +26,11 @@ const MISSING: i32 = 1;
 const INSTALLING: i32 = 2;
 const FAILED: i32 = 3;
 
-/// (winget id, name), in install order.
-const MPV: (&str, &str) = ("shinchiro.mpv", "mpv");
-const YTDLP: (&str, &str) = ("yt-dlp.yt-dlp", "yt-dlp");
+/// A winget package: (id, name, where to get it by hand).
+pub(crate) type Tool = (&'static str, &'static str, &'static str);
+/// In install order.
+const MPV: Tool = ("shinchiro.mpv", "mpv", "mpv.io");
+const YTDLP: Tool = ("yt-dlp.yt-dlp", "yt-dlp", "github.com/yt-dlp/yt-dlp");
 const RECHECK: Duration = Duration::from_secs(3);
 
 /// The line under the title while something is missing.
@@ -64,8 +66,8 @@ fn check(ui: &MainWindow, store: &Store) -> bool {
     }
 }
 
-/// Runs winget for one package and waits for it: Ok, or the reason it failed.
-fn run_winget((id, name): (&str, &str)) -> Result<(), String> {
+/// Runs winget for one package and waits for it: Ok, or the reason it failed. Blocking (minutes).
+pub(crate) fn run_winget((id, name, site): Tool) -> Result<(), String> {
     let mut cmd = std::process::Command::new("winget");
     cmd.args([
         "install",
@@ -86,7 +88,7 @@ fn run_winget((id, name): (&str, &str)) -> Result<(), String> {
     let out = match cmd.output() {
         Ok(out) => out,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!("winget isn’t available on this PC. Install {name} yourself (mpv.io, github.com/yt-dlp/yt-dlp)."))
+            return Err(format!("winget isn’t available on this PC. Install {name} yourself ({site})."))
         }
         Err(e) => return Err(format!("Couldn’t start winget: {e}")),
     };
@@ -149,7 +151,7 @@ pub fn install(ui: &MainWindow, store: Rc<Store>) -> Timer {
             let weak = weak.clone();
             std::thread::spawn(move || {
                 // Stops at the first failure: its reason is the one to show.
-                let install = |tool: (&'static str, &'static str)| if tool == YTDLP { install_ytdlp() } else { run_winget(tool) };
+                let install = |tool: Tool| if tool == YTDLP { install_ytdlp() } else { run_winget(tool) };
                 let (ok, message) = match wanted.into_iter().try_for_each(install) {
                     Ok(()) => (true, String::new()),
                     Err(e) => (false, e),

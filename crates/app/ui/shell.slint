@@ -48,8 +48,9 @@ component NavButton inherits Squishy {
 // 33 px from the edge; no avatar.
 export component Sidebar inherits Rectangle {
     in-out property <int> page: 0;
-    // Which page buttons show (home, YouTube, Twitch, workouts, groceries, calendar, diary, music): the module switches.
-    in property <[bool]> shown: [true, true, true, true, true, true, true, true];
+    // Which page buttons show (home, YouTube, Twitch, workouts, groceries, calendar, diary, music, downloads): the
+    // module switches. Downloads goes with YouTube.
+    in property <[bool]> shown: [true, true, true, true, true, true, true, true, true];
     width: Tok.size-sidebar;
     background: Theme.c.bg-sidebar;
     VerticalLayout {
@@ -65,6 +66,7 @@ export component Sidebar inherits Rectangle {
                 { page: 1, icon: @image-url("icons/youtube.svg"), accent: Theme.c.accent-youtube },
                 { page: 2, icon: @image-url("icons/twitch.svg"), accent: Theme.c.accent-twitch },
                 { page: 7, icon: @image-url("icons/music.svg"), accent: Theme.c.accent-music },
+                { page: 8, icon: @image-url("icons/download.svg"), accent: Theme.c.accent-youtube },
                 { page: 3, icon: @image-url("icons/workouts.svg"), accent: Theme.c.accent-workouts },
                 { page: 4, icon: @image-url("icons/groceries.svg"), accent: Theme.c.accent-groceries },
                 { page: 5, icon: @image-url("icons/calendar.svg"), accent: Theme.c.accent-calendar },

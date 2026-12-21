@@ -420,6 +420,68 @@ fn run_until(args: &[String], cancelled: &dyn Fn() -> bool) -> Result<String, St
     spawn_until("yt-dlp", &args, cancelled)
 }
 
+/// Runs yt-dlp without a console window, handing each line of its stdout to `on_line` as it comes (a
+/// download's progress). Stops it with what it started once `cancelled` returns true. Err is the last line
+/// of its stderr, or "yt-dlp was cancelled".
+pub(crate) fn run_lines(args: &[String], cancelled: &dyn Fn() -> bool, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let args: Vec<&str> = ["--encoding", "utf-8"].into_iter().chain(args.iter().map(String::as_str)).collect();
+    spawn_lines("yt-dlp", &args, cancelled, on_line)
+}
+
+fn spawn_lines(program: &str, args: &[&str], cancelled: &dyn Fn() -> bool, on_line: &mut dyn FnMut(&str)) -> Result<(), String> {
+    use std::io::BufRead;
+    let mut child = command(program, args).stderr(Stdio::piped()).spawn().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => format!("{program} isn't installed or isn't on PATH."),
+        _ => format!("couldn't start {program}: {e}"),
+    })?;
+    // A download stops with the app, closed or crashed; the app marks it interrupted when it starts again.
+    end_with_app(&child);
+    let job = Job::of(&child);
+    let err = read_all(child.stderr.take());
+    // Lines come over a channel, so this thread can watch for a cancel while the program is quiet.
+    let (tx, lines) = std::sync::mpsc::channel::<String>();
+    let out = child.stdout.take();
+    let reader = std::thread::spawn(move || {
+        let Some(out) = out else { return };
+        for line in std::io::BufReader::new(out).split(b'\n') {
+            let Ok(line) = line else { break };
+            let text = String::from_utf8_lossy(&line);
+            if tx.send(text.trim_end_matches('\r').to_string()).is_err() {
+                break;
+            }
+        }
+    });
+    let status = loop {
+        if cancelled() {
+            if let Some(job) = &job {
+                job.kill();
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("{program} was cancelled"));
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if let Ok(line) = lines.recv_timeout(POLL) {
+                    on_line(&line);
+                }
+            }
+            Err(e) => return Err(format!("couldn't wait for {program}: {e}")),
+        }
+    };
+    // The last lines (the saved files) may still be in the pipe.
+    let _ = reader.join();
+    for line in lines.try_iter() {
+        on_line(&line);
+    }
+    if !status.success() {
+        let err = String::from_utf8_lossy(&err.join().unwrap_or_default()).into_owned();
+        return Err(format!("{program} failed: {}", last_line(&err)));
+    }
+    Ok(())
+}
+
 /// Runs a program without a console window and returns its stdout, or the last line of its stderr.
 fn spawn(program: &str, args: &[&str]) -> Result<String, String> {
     spawn_until(program, args, &|| false)
@@ -806,6 +868,20 @@ mod tests {
         // Not cancelled: the output comes back as before.
         let (program, args): (&str, &[&str]) = if cfg!(windows) { ("cmd", &["/C", "echo hi"]) } else { ("echo", &["hi"]) };
         assert_eq!(spawn(program, args).map(|s| s.trim().to_string()), Ok("hi".into()));
+    }
+
+    #[test]
+    fn lines_come_as_they_are_printed() {
+        let mut got = Vec::new();
+        let (program, args): (&str, &[&str]) =
+            if cfg!(windows) { ("cmd", &["/C", "echo one& echo two"]) } else { ("sh", &["-c", "echo one; echo two"]) };
+        assert_eq!(spawn_lines(program, args, &|| false, &mut |l| got.push(l.trim().to_string())), Ok(()));
+        assert_eq!(got, ["one", "two"]);
+        let start = std::time::Instant::now();
+        let (program, args): (&str, &[&str]) = if cfg!(windows) { ("ping", &["-n", "30", "127.0.0.1"]) } else { ("sleep", &["30"]) };
+        let r = spawn_lines(program, args, &|| start.elapsed() > Duration::from_millis(200), &mut |_| {});
+        assert_eq!(r, Err(format!("{program} was cancelled")));
+        assert!(start.elapsed() < Duration::from_secs(3));
     }
 
     #[cfg(windows)]

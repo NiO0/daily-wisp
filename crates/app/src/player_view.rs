@@ -9,7 +9,7 @@
 //! saved). Leaving the feed pages kills mpv unless a video still plays in the mini player.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
@@ -63,12 +63,34 @@ pub struct PlayRequest {
     pub channel: String,
     /// The channel's external id, for the Follow button; empty when unknown.
     pub channel_id: String,
-    /// The page that shows the player: 1 YouTube, 2 Twitch.
+    /// The page that shows the player: 1 YouTube, 2 Twitch, 8 Downloads.
     pub page: i32,
+    /// A saved copy to play instead of streaming `url` (Downloads page). `url` stays the video's link, for
+    /// copying it, the browser and the media session's picture.
+    pub local: Option<LocalMedia>,
+}
+
+/// A downloaded video on disk.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LocalMedia {
+    pub file: PathBuf,
+    /// Its sound, when that was saved as a file of its own (no ffmpeg).
+    pub audio: Option<PathBuf>,
+}
+
+impl PlayRequest {
+    /// What mpv has loaded for this request: the saved file, or the link.
+    fn load_key(&self) -> String {
+        match &self.local {
+            Some(l) => l.file.to_string_lossy().into_owned(),
+            None => self.url.clone(),
+        }
+    }
 }
 
 /// The file mpv has loaded: preloaded (paused, hidden) or playing.
 struct Loaded {
+    /// The link, or a saved file's path (`PlayRequest::load_key`).
     url: String,
     quality: Quality,
     /// mpv has its first frame.
@@ -305,6 +327,7 @@ impl PlayerView {
         g.set_url(req.url.as_str().into());
         g.set_channel(req.channel.as_str().into());
         g.set_page(req.page);
+        g.set_local(req.local.is_some());
         g.set_mini(false);
         // A lower quality picked after an error applies to that video only.
         self.quality = saved_quality(&self.store).unwrap_or(self.quality);
@@ -324,6 +347,21 @@ impl PlayerView {
                 .store
                 .channel_sources(platform)
                 .is_ok_and(|followed| !followed.iter().any(|(id, _)| *id == req.channel_id))
+    }
+
+    /// The open video, for the Download button.
+    pub fn current(&self) -> Option<&PlayRequest> {
+        self.current.as_ref()
+    }
+
+    /// The quality videos play at, which downloads use too.
+    pub fn quality(&self) -> Quality {
+        self.quality
+    }
+
+    /// Whether the open video plays from `file` (a download that is about to be deleted).
+    pub fn plays_file(&self, file: &Path) -> bool {
+        self.current.as_ref().and_then(|r| r.local.as_ref()).is_some_and(|l| l.file == file || l.audio.as_deref() == Some(file))
     }
 
     /// The playing video's channel for the Follow button: (page, channel id, name).
@@ -470,8 +508,9 @@ impl PlayerView {
     }
 
     /// Plays the current video at the current quality: unpauses it when it is preloaded, loads it otherwise.
+    /// A saved copy plays from disk as it is.
     fn start(&mut self) {
-        let Some(url) = self.current.as_ref().map(|r| r.url.clone()) else { return };
+        let Some(url) = self.current.as_ref().map(PlayRequest::load_key) else { return };
         self.set_state(RESOLVING);
         if self.mpv.is_none() {
             if let Err(e) = self.spawn() {
@@ -479,6 +518,12 @@ impl PlayerView {
             }
         }
         let Some(mpv) = &self.mpv else { return };
+        if let Some((local, title, link)) = self.current.as_ref().and_then(|r| Some((r.local.as_ref()?, &r.title, &r.url))) {
+            set_skin_colors(mpv, link);
+            mpv.load_file(&local.file, local.audio.as_deref(), title);
+            self.loaded = Some(Loaded { url, quality: self.quality, ready: false, failed: false });
+            return;
+        }
         match &self.loaded {
             Some(l) if l.url == url && l.quality == self.quality && !l.failed => {
                 let ready = l.ready;
@@ -554,10 +599,10 @@ impl PlayerView {
             }
             // YouTube serves some stream links at a crawl and others at full speed; a fresh link from yt-dlp,
             // reloaded at the same position, usually plays at full speed (core `SlowCheck`). Twitch and other
-            // links are left alone.
+            // links, and saved copies (Downloads), are left alone.
             EV_SLOW if self.state == PLAYING && self.refetches < MAX_REFETCHES => {
                 if let (Some(mpv), Some(req)) = (&self.mpv, &self.current) {
-                    if youtube_play::is_video(&req.url) {
+                    if youtube_play::is_video(&req.url) && req.local.is_none() {
                         self.refetches += 1;
                         eprintln!("YouTube stream downloads slowly, fetching a fresh link ({}/{MAX_REFETCHES})", self.refetches);
                         mpv.refetch(&req.url, self.quality);
@@ -590,7 +635,8 @@ impl PlayerView {
         if let Some(ui) = self.ui.upgrade() {
             let g = ui.global::<Player>();
             g.set_error(reason.trim().into());
-            let lower = self.quality.lower().map(|q| format!("Try {}", q.label())).unwrap_or_default();
+            let local = self.current.as_ref().is_some_and(|r| r.local.is_some());
+            let lower = self.quality.lower().filter(|_| !local).map(|q| format!("Try {}", q.label())).unwrap_or_default();
             g.set_lower(lower.into());
         }
         self.set_state(ERROR);
@@ -604,6 +650,10 @@ impl PlayerView {
         self.quality = q;
         if let Some(ui) = self.ui.upgrade() {
             ui.global::<Player>().set_quality(index(q));
+        }
+        // A saved copy has the one quality it was saved at (the menu is hidden for it).
+        if self.current.as_ref().is_some_and(|r| r.local.is_some()) {
+            return;
         }
         match (&self.mpv, &self.current, &mut self.loaded) {
             // mpv keeps the position, so no restart.

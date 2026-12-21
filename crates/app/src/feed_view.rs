@@ -1005,6 +1005,7 @@ impl FeedView {
             channel: s.item.channel_name.clone(),
             channel_id: s.item.channel_id.clone(),
             page: 1,
+            local: None,
         });
         if s.item.seen {
             return;
@@ -1026,6 +1027,7 @@ impl FeedView {
                 channel: r.channel.clone(),
                 channel_id: r.channel_id.clone(),
                 page: 1,
+                local: None,
             });
         }
         let s = self.items.iter().find(|s| s.id == i64::from(id))?;
@@ -1035,6 +1037,7 @@ impl FeedView {
             channel: s.item.channel_name.clone(),
             channel_id: s.item.channel_id.clone(),
             page: 1,
+            local: None,
         })
     }
 

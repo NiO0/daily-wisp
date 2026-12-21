@@ -33,6 +33,10 @@ const LOG_LINES: usize = 3;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Quality {
     Best,
+    /// 4K. YouTube serves it, and 1440p, as VP9 or AV1 only (no H.264), so these need a GPU that decodes
+    /// VP9 to stay light; AV1 is still avoided while VP9 exists (`ytdl_format`).
+    P2160,
+    P1440,
     P1080,
     P720,
     P480,
@@ -42,11 +46,22 @@ pub enum Quality {
 
 impl Quality {
     /// Menu order: best first.
-    pub const ALL: [Quality; 6] = [Quality::Best, Quality::P1080, Quality::P720, Quality::P480, Quality::P360, Quality::Audio];
+    pub const ALL: [Quality; 8] = [
+        Quality::Best,
+        Quality::P2160,
+        Quality::P1440,
+        Quality::P1080,
+        Quality::P720,
+        Quality::P480,
+        Quality::P360,
+        Quality::Audio,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             Quality::Best => "Best",
+            Quality::P2160 => "4K",
+            Quality::P1440 => "1440p",
             Quality::P1080 => "1080p",
             Quality::P720 => "720p",
             Quality::P480 => "480p",
@@ -59,6 +74,8 @@ impl Quality {
     pub fn key(self) -> &'static str {
         match self {
             Quality::Best => "best",
+            Quality::P2160 => "2160",
+            Quality::P1440 => "1440",
             Quality::P1080 => "1080",
             Quality::P720 => "720",
             Quality::P480 => "480",
@@ -73,6 +90,8 @@ impl Quality {
 
     pub(crate) fn height(self) -> Option<u32> {
         match self {
+            Quality::P2160 => Some(2160),
+            Quality::P1440 => Some(1440),
             Quality::P1080 => Some(1080),
             Quality::P720 => Some(720),
             Quality::P480 => Some(480),
@@ -81,10 +100,13 @@ impl Quality {
         }
     }
 
-    /// The next lower video quality, offered after a failure.
+    /// The next lower video quality, offered after a failure. Best skips to 1080p: 4K is what Best
+    /// usually got.
     pub fn lower(self) -> Option<Quality> {
         match self {
             Quality::Best => Some(Quality::P1080),
+            Quality::P2160 => Some(Quality::P1440),
+            Quality::P1440 => Some(Quality::P1080),
             Quality::P1080 => Some(Quality::P720),
             Quality::P720 => Some(Quality::P480),
             Quality::P480 => Some(Quality::P360),
@@ -124,7 +146,8 @@ pub struct MpvOptions {
 
 /// Free space the video cache always leaves on its drive (the user's rule: cache only above 5 GB free).
 pub const KEEP_FREE: u64 = 5 << 30;
-/// The most one video's cache takes, about an hour of 1080p at YouTube's usual 4-8 Mbit/s [estimate].
+/// The most one video's cache takes, about an hour of 1080p at YouTube's usual 4-8 Mbit/s [estimate]; 4K
+/// VP9 runs at 15-20 Mbit/s (18.5 on a 60 fps test video, 21 Dec 2026), so about half an hour of it.
 const CACHE_CAP: u64 = 4 << 30;
 
 /// mpv's cache for the next file (`Mpv::set_cache`).
@@ -230,6 +253,13 @@ pub(crate) const GOOGLEVIDEO: &str = "^[^/]*%.googlevideo%.com/";
 /// fails the whole option.
 pub(crate) fn ytdl_hook_arg(exclude: &[&str]) -> String {
     format!("--script-opts=ytdl_hook-try_ytdl_first=yes,{}", opt("ytdl_hook-exclude", &exclude.join("|")))
+}
+
+/// Unpauses the file just loaded: sent after `loadfile`, not only before. When the last file has ended
+/// (`keep-open`), an unpause before the load makes mpv look past that end and pause again, and the new
+/// file then starts paused (seen every time with saved files, an idle-mpv test).
+fn unpause_after_load() -> Value {
+    json!(["set_property", "pause", false])
 }
 
 /// mpv's command line. `ipc` is the pipe or socket path. Without a URL mpv starts idle.
@@ -648,6 +678,20 @@ enum Cmd {
     Load { ticket: u64, url: String, quality: Quality, paused: bool },
     /// Reloads a URL at another quality, keeping a video's position (needs mpv's replies).
     Reload { ticket: u64, url: String, quality: Quality },
+    /// Plays a file on disk as it is: nothing to resolve.
+    LoadFile { ticket: u64, playable: Playable },
+}
+
+/// What mpv opens for a saved file (`Mpv::load_file`): the file, its sound when that was saved apart, and
+/// the title to show.
+pub(crate) fn file_playable(file: &std::path::Path, audio: Option<&std::path::Path>, title: &str) -> Playable {
+    let mut options = vec![opt("force-media-title", title)];
+    // `-append` adds one path as it is. `audio-files` splits its value at `;` (`:` elsewhere), which is
+    // common in titles: "Part 2; …" lost its sound that way [checked 21 Dec 2026, mpv 0.42].
+    if let Some(a) = audio {
+        options.push(opt("audio-files-append", &a.to_string_lossy()));
+    }
+    Playable { file: file.to_string_lossy().into_owned(), options, subs: Vec::new() }
 }
 
 /// Where an mpv runs (the video player's and the music player's): inside the app through libmpv when the
@@ -870,6 +914,9 @@ impl Mpv {
                     ] {
                         request(conn, reader, c)?;
                     }
+                    if !paused {
+                        request(conn, reader, unpause_after_load())?;
+                    }
                 }
                 Cmd::Reload { ticket, url, quality } => {
                     let stale = || !tickets.wanted(ticket);
@@ -899,6 +946,21 @@ impl Mpv {
                     tickets.sent.store(ticket, Ordering::SeqCst);
                     request(conn, reader, json!(["loadfile", p.file, "replace", -1, p.options.join(",")]))?;
                 }
+                Cmd::LoadFile { ticket, playable: p } => {
+                    if !tickets.wanted(ticket) {
+                        continue;
+                    }
+                    // No captions to add: drops any a stream's load left for its first frame.
+                    tickets.set_subs(ticket, Vec::new(), None);
+                    tickets.sent.store(ticket, Ordering::SeqCst);
+                    for c in [
+                        json!(["set_property", "cache-secs", FULL_CACHE_SECS]),
+                        json!(["loadfile", p.file, "replace", -1, p.options.join(",")]),
+                        unpause_after_load(),
+                    ] {
+                        request(conn, reader, c)?;
+                    }
+                }
             }
         }
         Ok(())
@@ -916,6 +978,13 @@ impl Mpv {
         self.tickets.watching.store(!paused, Ordering::SeqCst);
         // Fails only when the command thread ended, i.e. mpv is gone and the event thread says so.
         let _ = self.cmds.send(Cmd::Load { ticket, url: url.into(), quality, paused });
+    }
+
+    /// Plays a saved file (a download), replacing what mpv has. `audio` is its sound when that is a file
+    /// of its own. Failures show up as events, like a load's.
+    pub fn load_file(&self, file: &std::path::Path, audio: Option<&std::path::Path>, title: &str) {
+        let ticket = self.tickets.next();
+        let _ = self.cmds.send(Cmd::LoadFile { ticket, playable: file_playable(file, audio, title) });
     }
 
     /// Sets one script option (`script-opts`), such as the skin's colors. Scripts that watch their options
@@ -1141,9 +1210,16 @@ mod tests {
         for q in Quality::ALL {
             assert_eq!(Quality::from_key(q.key()), Some(q));
         }
-        assert_eq!(Quality::from_key("4k"), None);
+        assert_eq!(Quality::from_key("4320"), None);
+        assert_eq!(Quality::from_key("2160"), Some(Quality::P2160));
         assert_eq!(Quality::P720.lower(), Some(Quality::P480));
+        assert_eq!(Quality::P2160.lower(), Some(Quality::P1440));
+        assert_eq!(Quality::P1440.lower(), Some(Quality::P1080));
         assert_eq!(Quality::Audio.lower(), None);
+        // The menu goes from the most pixels to the fewest, then sound only.
+        let heights: Vec<u32> = Quality::ALL.iter().filter_map(|q| q.height()).collect();
+        assert_eq!(heights, [2160, 1440, 1080, 720, 480, 360]);
+        assert_eq!(Quality::P2160.label(), "4K");
     }
 
     #[test]
@@ -1151,6 +1227,8 @@ mod tests {
         let f = Quality::P720.ytdl_format();
         assert!(f.starts_with("bv*[height<=?720][vcodec!^=av01]+ba/"));
         assert!(f.ends_with("/b"));
+        assert!(Quality::P1440.ytdl_format().starts_with("bv*[height<=?1440][vcodec!^=av01]+ba/"));
+        assert!(Quality::P2160.ytdl_format().starts_with("bv*[height<=?2160][vcodec!^=av01]+ba/"));
         assert_eq!(Quality::Audio.ytdl_format(), "ba/b");
         // Commas would split mpv's option lists.
         assert!(Quality::ALL.iter().all(|q| !q.ytdl_format().contains(',')));
@@ -1246,6 +1324,16 @@ mod tests {
         assert_eq!(audio_picture(yt, Quality::Audio), vec!["cover-art-files-append=%48%https://i.ytimg.com/vi/abc_DEF-123/hqdefault.jpg".to_string()]);
         let twitch = audio_picture("https://www.twitch.tv/someone", Quality::Audio);
         assert!(twitch[0].starts_with("lavfi-complex=%") && twitch[0].contains("showwaves") && twitch[0].contains("[ao]"));
+    }
+
+    #[test]
+    fn saved_files_keep_their_sound_whole() {
+        use std::path::Path;
+        let p = file_playable(Path::new(r"C:\v\Part 2; a,b [x].f308.webm"), Some(Path::new(r"C:\v\Part 2; a,b [x].f251.webm")), "Part 2; a,b");
+        assert_eq!(p.file, r"C:\v\Part 2; a,b [x].f308.webm");
+        // Quoted by length, so the commas stay in the value, and appended whole, so the `;` does too.
+        assert_eq!(p.options, ["force-media-title=%11%Part 2; a,b", r"audio-files-append=%30%C:\v\Part 2; a,b [x].f251.webm"]);
+        assert_eq!(file_playable(Path::new("a.mp4"), None, "t").options.len(), 1);
     }
 
     #[test]

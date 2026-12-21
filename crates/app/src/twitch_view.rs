@@ -1076,7 +1076,7 @@ impl TwitchView {
             let v = self.search_vods().get((CHANNEL_VOD_ID - id) as usize)?;
             let channel = self.search.as_ref().and_then(|s| s.channel.clone()).unwrap_or_default();
             // No user id without a login, so no Follow button.
-            return Some(PlayRequest { url: v.url(), title: v.title.clone(), channel, channel_id: String::new(), page: 2 });
+            return Some(PlayRequest { url: v.url(), title: v.title.clone(), channel, channel_id: String::new(), page: 2, local: None });
         }
         if id <= LIVE_ID {
             let s = if id <= SEARCH_ID {
@@ -1090,6 +1090,7 @@ impl TwitchView {
                 channel: s.name.clone(),
                 channel_id: s.user_id.clone(),
                 page: 2,
+                local: None,
             });
         }
         let s = self.items.iter().find(|s| s.id == i64::from(id))?;
@@ -1099,6 +1100,7 @@ impl TwitchView {
             channel: s.item.channel_name.clone(),
             channel_id: s.item.channel_id.clone(),
             page: 2,
+            local: None,
         })
     }
 
